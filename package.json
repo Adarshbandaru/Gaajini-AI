@@ -7,13 +7,14 @@
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && node scripts/launch.js\"",
     "build:renderer": "vite build",
-    "build:exe": "npm run build:renderer && node -e \"require('fs').copyFileSync('src/renderer/public/pcm-worklet.js', 'dist/renderer/pcm-worklet.js')\" && electron-builder --win portable",
+    "build:exe": "npm run build:renderer && node -e \"require('fs').copyFileSync('src/renderer/public/pcm-worklet.js', 'dist/renderer/pcm-worklet.js')\" && node scripts/stamp-build-meta.js && electron-builder --win portable",
     "start": "node scripts/launch.js",
     "portal": "node scripts/portal.js"
   },
   "build": {
     "appId": "com.gaajini.ai",
     "productName": "Gaajini AI",
+    "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "release"
     },
@@ -26,6 +27,7 @@
       "src/main/**/*",
       "src/services/**/*",
       "dist/renderer/**/*",
+      "dist/build-meta.json",
       "web-portal/**/*",
       "package.json"
     ],

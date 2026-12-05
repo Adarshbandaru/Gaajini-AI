@@ -24,7 +24,8 @@ import {
   ExternalLink,
   Terminal,
   MoveHorizontal,
-  Upload
+  Upload,
+  ArrowUpCircle
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
@@ -44,10 +45,23 @@ export default function App() {
   const [opacity, setOpacity] = useState(0.95);
   const [isCompact, setIsCompact] = useState(false);
   const [isWide, setIsWide] = useState(false);
-  const [fontSize, setFontSize] = useState(13);
+  const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem('gaajini_font_size')) || 13);
 
   // Co-Pilot Mode: 'mixed' | 'interview' | 'coding' | 'system_design' | 'mock_interview'
   const [mode, setMode] = useState(localStorage.getItem('gaajini_mode') || 'mixed');
+
+  // Parakeet-style Answer Preferences (saved permanently across restarts)
+  const [responseFormat, setResponseFormat] = useState(localStorage.getItem('gaajini_response_format') || 'balanced');
+  const [responseLength, setResponseLength] = useState(localStorage.getItem('gaajini_response_length') || 'balanced');
+  const [responseTone, setResponseTone] = useState(localStorage.getItem('gaajini_response_tone') || 'simple');
+  const [useStarMethod, setUseStarMethod] = useState(localStorage.getItem('gaajini_use_star') === 'true');
+  const [useFillerWords, setUseFillerWords] = useState(localStorage.getItem('gaajini_use_filler') === 'true');
+  const [showStylePanel, setShowStylePanel] = useState(false);
+
+  // GitHub Commit Update Status
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   // Custom Ask AI input
   const [customQuestion, setCustomQuestion] = useState('');
@@ -122,6 +136,7 @@ export default function App() {
   const micStreamRef = useRef(null);
   const lastAutoAskRef = useRef(0);
   const lastAskedQueryRef = useRef('');
+  const rootQuestionRef = useRef('');
   const pendingQueuedQueryRef = useRef('');
   const isGeneratingRef = useRef(false);
   const utteranceBufferRef = useRef('');
@@ -133,6 +148,10 @@ export default function App() {
   const handleAskAIRef = useRef(null);
   const sessionHistoryRef = useRef(sessionHistory);
   sessionHistoryRef.current = sessionHistory;
+  const transcriptRef = useRef(transcript);
+  transcriptRef.current = transcript;
+  const interimTranscriptRef = useRef(interimTranscript);
+  interimTranscriptRef.current = interimTranscript;
   const hasHydratedRef = useRef(false);
 
   const autoAnswerRef = useRef(autoAnswerEnabled);
@@ -154,6 +173,12 @@ export default function App() {
     cheatNotes,
     mode,
     companyPreset,
+    responseFormat,
+    responseLength,
+    responseTone,
+    useStarMethod,
+    useFillerWords,
+    fontSize,
     deepgramKey,
     aiProvider,
     aiKey,
@@ -172,6 +197,12 @@ export default function App() {
     if (p.autoAnswerEnabled !== undefined) localStorage.setItem('gaajini_auto_answer', String(p.autoAnswerEnabled));
     if (p.micEnabled !== undefined) localStorage.setItem('gaajini_mic_enabled', String(p.micEnabled));
     if (p.mode !== undefined) localStorage.setItem('gaajini_mode', p.mode);
+    if (p.responseFormat !== undefined) localStorage.setItem('gaajini_response_format', p.responseFormat);
+    if (p.responseLength !== undefined) localStorage.setItem('gaajini_response_length', p.responseLength);
+    if (p.responseTone !== undefined) localStorage.setItem('gaajini_response_tone', p.responseTone);
+    if (p.useStarMethod !== undefined) localStorage.setItem('gaajini_use_star', String(p.useStarMethod));
+    if (p.useFillerWords !== undefined) localStorage.setItem('gaajini_use_filler', String(p.useFillerWords));
+    if (p.fontSize !== undefined) localStorage.setItem('gaajini_font_size', String(p.fontSize));
     if (p.candidateName !== undefined) localStorage.setItem('gaajini_candidate_name', p.candidateName);
     if (p.companyPreset !== undefined) localStorage.setItem('gaajini_company_preset', p.companyPreset);
     if (p.candidateRole !== undefined) localStorage.setItem('gaajini_candidate_role', p.candidateRole);
@@ -205,6 +236,12 @@ export default function App() {
     cheatNotes,
     mode,
     companyPreset,
+    responseFormat,
+    responseLength,
+    responseTone,
+    useStarMethod,
+    useFillerWords,
+    fontSize,
     deepgramKey,
     aiProvider,
     aiKey,
@@ -331,6 +368,12 @@ export default function App() {
     }
     if (data.mode) setMode(data.mode);
     if (data.companyPreset) setCompanyPreset(data.companyPreset);
+    if (data.responseFormat) setResponseFormat(data.responseFormat);
+    if (data.responseLength) setResponseLength(data.responseLength);
+    if (data.responseTone) setResponseTone(data.responseTone);
+    if (typeof data.useStarMethod === 'boolean') setUseStarMethod(data.useStarMethod);
+    if (typeof data.useFillerWords === 'boolean') setUseFillerWords(data.useFillerWords);
+    if (typeof data.fontSize === 'number') setFontSize(data.fontSize);
     if (Array.isArray(data.qaBank) && (fromExternal || data.qaBank.length > 0)) {
       setQaBank(data.qaBank);
     }
@@ -410,11 +453,25 @@ export default function App() {
         if (status.isWide !== undefined) setIsWide(status.isWide);
       });
 
-      window.gaajini.onScreenCaptured(() => {
+      window.gaajini.onScreenCaptured((dataUrl) => {
         if (handleAskAIRef.current) {
-          handleAskAIRef.current('Analyze the problem in this screen capture and provide the optimal solution with code.');
+          handleAskAIRef.current(
+            'Read the problem on screen carefully and provide the optimal approach, key steps, clean code, and Time/Space complexity.',
+            { imageDataUrl: dataUrl || null, skipCache: true }
+          );
         }
       });
+
+      if (window.gaajini.onShortcutAction) {
+        window.gaajini.onShortcutAction((action) => {
+          if (action === 'ask-now' && handleAskAIRef.current) {
+            const q = utteranceBufferRef.current.trim() || `${transcriptRef.current} ${interimTranscriptRef.current}`.trim();
+            utteranceBufferRef.current = '';
+            clearTimeout(silenceTimerRef.current);
+            if (q) handleAskAIRef.current(q, { skipCache: false });
+          }
+        });
+      }
 
       if (window.gaajini.getSavedProfile) {
         window.gaajini.getSavedProfile().then((saved) => {
@@ -430,10 +487,35 @@ export default function App() {
           applySyncedProfile(profile, true);
         });
       }
+
+      if (window.gaajini.getUpdateStatus) {
+        window.gaajini.getUpdateStatus().then((status) => {
+          if (status) setUpdateInfo(status);
+        });
+      }
+
+      if (window.gaajini.onUpdateStatus) {
+        window.gaajini.onUpdateStatus((status) => {
+          setUpdateInfo(status);
+          if (status?.hasUpdate) setUpdateDismissed(false);
+        });
+      }
     } else {
       hasHydratedRef.current = true;
     }
   }, []);
+
+  const handleCheckUpdates = async () => {
+    if (!window.gaajini?.checkForUpdates || checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const status = await window.gaajini.checkForUpdates();
+      setUpdateInfo(status);
+      if (status?.hasUpdate) setUpdateDismissed(false);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   // Toggle Microphone independently (without disconnecting WASAPI interviewer audio)
   const toggleMic = () => {
@@ -695,14 +777,19 @@ export default function App() {
   };
 
   // AI Generation
-  const handleAskAI = (promptText) => {
+  const handleAskAI = (promptText, options = {}) => {
     const query = promptText || customQuestion || transcript;
     if (!query || isGenerating) return;
 
-    console.log(`[AI] Triggered (${aiProvider}) keySet=${Boolean(aiKey)} history=${sessionHistoryRef.current.length} query="${query}"`);
+    const imgUrl = options?.imageDataUrl || null;
+    const styleOverrides = options?.styleOverrides || {};
+
+    console.log(`[AI] Triggered (${aiProvider}) keySet=${Boolean(aiKey)} img=${Boolean(imgUrl)} history=${sessionHistoryRef.current.length} query="${query}"`);
     const isContextualFollowup =
-      sessionHistoryRef.current.length > 0 &&
-      /\b(that|it|those|above|previous|why did you|why didn't you|why don't you|why not|instead)\b/i.test(query);
+      Boolean(imgUrl) ||
+      options?.skipCache ||
+      (sessionHistoryRef.current.length > 0 &&
+        /\b(that|it|those|above|previous|why did you|why didn't you|why don't you|why not|instead|simpler|shorter|example|bullets)\b/i.test(query));
     const instantHit = isContextualFollowup ? null : matchTrainedAnswer(query, qaBank);
     if (instantHit) {
       console.log(`[AI] ⚡ Instant Cache Hit (${Math.round(instantHit.score * 100)}%)`);
@@ -711,6 +798,8 @@ export default function App() {
       scrollFloatRef.current = 0;
       if (answerContainerRef.current) answerContainerRef.current.scrollTop = 0;
       setCustomQuestion('');
+      lastAskedQueryRef.current = query;
+      if (!options?.keepRootQuestion) rootQuestionRef.current = query;
       setSessionHistory((prev) => [
         ...prev,
         { question: query, answer: instantHit.answer, timestamp: new Date().toLocaleTimeString() }
@@ -724,6 +813,8 @@ export default function App() {
     scrollFloatRef.current = 0;
     if (answerContainerRef.current) answerContainerRef.current.scrollTop = 0;
     setCustomQuestion('');
+    lastAskedQueryRef.current = query;
+    if (!options?.keepRootQuestion) rootQuestionRef.current = query;
 
     const ai = new AIService({
       provider: aiProvider,
@@ -739,7 +830,12 @@ export default function App() {
       qaBank,
       conversationHistory: sessionHistoryRef.current,
       mode,
-      companyPreset
+      companyPreset,
+      responseFormat: styleOverrides.responseFormat ?? responseFormat,
+      responseLength: styleOverrides.responseLength ?? responseLength,
+      responseTone: styleOverrides.responseTone ?? responseTone,
+      useStarMethod: styleOverrides.useStarMethod ?? useStarMethod,
+      useFillerWords: styleOverrides.useFillerWords ?? useFillerWords
     });
 
     const flushQueuedIfAny = () => {
@@ -775,7 +871,8 @@ export default function App() {
         setIsGenerating(false);
         setAnswer(`⚠️ Error: ${err?.message || err}`);
         flushQueuedIfAny();
-      }
+      },
+      { imageDataUrl: imgUrl }
     );
   };
   handleAskAIRef.current = handleAskAI;
@@ -833,7 +930,8 @@ export default function App() {
         return;
       }
       const innerH = answerInnerRef.current ? answerInnerRef.current.scrollHeight : 120;
-      const mainChrome = 318;
+      const updateBarH = updateInfo?.hasUpdate && !updateDismissed ? 38 : 0;
+      const mainChrome = (showStylePanel ? 364 : 318) + updateBarH;
       window.gaajini.resizeWindowBounds({
         width: desiredWidth,
         height: Math.max(400, mainChrome + innerH)
@@ -850,7 +948,7 @@ export default function App() {
       cancelAnimationFrame(rafId);
       if (observer) observer.disconnect();
     };
-  }, [answer, isGenerating, isCompact, isWide, isAutoScrolling, showSettings, activeTab, fontSize, mode]);
+  }, [answer, isGenerating, isCompact, isWide, isAutoScrolling, showSettings, showStylePanel, updateInfo, updateDismissed, activeTab, fontSize, mode]);
 
   return (
     <div
@@ -885,6 +983,16 @@ export default function App() {
               {isStealth ? 'Undetectable' : 'Visible'}
             </span>
           </div>
+
+          {updateInfo?.hasUpdate && (
+            <button
+              onClick={() => window.gaajini?.openUpdateUrl?.(updateInfo.targetUrl)}
+              class="no-drag flex items-center gap-1 text-[10px] font-semibold text-amber-200 bg-amber-500/20 hover:bg-amber-500/30 px-2 py-0.5 rounded-full border border-amber-400/35 shrink-0 transition"
+            >
+              <ArrowUpCircle size={10} />
+              <span>{updateInfo.aheadBy > 1 ? `Update (${updateInfo.aheadBy})` : 'Update'}</span>
+            </button>
+          )}
 
           {isClickThrough && (
             <span class="text-[9px] font-mono text-slate-200 bg-white/[0.10] px-1.5 py-0.5 rounded border border-white/[0.15] shrink-0">
@@ -991,6 +1099,32 @@ export default function App() {
           </button>
         </div>
       </div>
+
+      {/* GitHub Update Notice Banner */}
+      {!isCompact && updateInfo?.hasUpdate && !updateDismissed && (
+        <div class="px-3 py-1.5 bg-amber-500/15 border-b border-amber-400/25 flex items-center justify-between gap-2 text-[11px] shrink-0">
+          <div class="flex items-center gap-1.5 min-w-0 text-amber-100">
+            <ArrowUpCircle size={12} class="shrink-0 text-amber-300" />
+            <span class="truncate">
+              New commit on GitHub (<b class="font-mono">{updateInfo.shortSha}</b>): {updateInfo.commitMessage || 'New update available'}
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => window.gaajini?.openUpdateUrl?.(updateInfo.targetUrl)}
+              class="px-2 py-0.5 rounded bg-amber-200 hover:bg-white text-slate-900 text-[10px] font-bold transition"
+            >
+              Get Update
+            </button>
+            <button
+              onClick={() => setUpdateDismissed(true)}
+              class="px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 text-[10px]"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Container */}
       {!isCompact && (
@@ -1104,6 +1238,17 @@ export default function App() {
                     <span class="font-bold tracking-tight text-slate-200">
                       GAAJINI RESPONSE
                     </span>
+                    <button
+                      onClick={() => setShowStylePanel((v) => !v)}
+                      aria-label="Answer style preferences"
+                      class={`text-[9px] font-medium px-2 py-0.5 rounded-full border transition ${
+                        showStylePanel
+                          ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold'
+                          : 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border-white/[0.08]'
+                      }`}
+                    >
+                      {responseTone === 'simple' ? 'Simple' : 'Formal'} · {responseLength} · {responseFormat}
+                    </button>
                   </div>
 
                   <div class="flex items-center gap-1.5 text-slate-400">
@@ -1155,6 +1300,70 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Inline Answer Style Drawer (Format / Length / Tone / STAR / Fillers) */}
+                {showStylePanel && (
+                  <div class="mb-2 p-2 rounded-lg bg-black/45 border border-white/[0.08] flex flex-wrap items-center gap-2 text-[10px] shrink-0">
+                    <div class="flex items-center gap-1">
+                      <span class="text-slate-400 font-semibold">Format:</span>
+                      {['balanced', 'bullets', 'paragraph'].map((fmt) => (
+                        <button
+                          key={fmt}
+                          onClick={() => setResponseFormat(fmt)}
+                          class={`px-1.5 py-0.5 rounded capitalize ${
+                            responseFormat === fmt ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
+                          }`}
+                        >
+                          {fmt}
+                        </button>
+                      ))}
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <span class="text-slate-400 font-semibold">Length:</span>
+                      {['concise', 'balanced', 'detailed'].map((len) => (
+                        <button
+                          key={len}
+                          onClick={() => setResponseLength(len)}
+                          class={`px-1.5 py-0.5 rounded capitalize ${
+                            responseLength === len ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
+                          }`}
+                        >
+                          {len}
+                        </button>
+                      ))}
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <span class="text-slate-400 font-semibold">Tone:</span>
+                      {['simple', 'formal'].map((t) => (
+                        <button
+                          key={t}
+                          onClick={() => setResponseTone(t)}
+                          class={`px-1.5 py-0.5 rounded capitalize ${
+                            responseTone === t ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
+                          }`}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      onClick={() => setUseStarMethod((v) => !v)}
+                      class={`px-1.5 py-0.5 rounded border ${
+                        useStarMethod ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold' : 'bg-black/40 text-slate-400 border-white/[0.08]'
+                      }`}
+                    >
+                      STAR: {useStarMethod ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      onClick={() => setUseFillerWords((v) => !v)}
+                      class={`px-1.5 py-0.5 rounded border ${
+                        useFillerWords ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold' : 'bg-black/40 text-slate-400 border-white/[0.08]'
+                      }`}
+                    >
+                      Fillers: {useFillerWords ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                )}
+
                 {/* Content Stream */}
                 <div
                   ref={answerContainerRef}
@@ -1169,37 +1378,106 @@ export default function App() {
                     )}
 
                     {answer ? (
-                      <ReactMarkdown
-                        components={{
-                          code({ node, inline, className, children, ...props }) {
-                            const match = /language-(\w+)/.exec(className || '');
-                            return !inline && match ? (
-                              <div class="rounded-lg overflow-hidden border border-white/[0.10] my-2">
-                                <div class="bg-black/60 px-3 py-1.5 flex items-center justify-between border-b border-white/[0.08]">
-                                  <span class="text-[10px] font-mono text-slate-300 uppercase">
-                                    {match[1]}
-                                  </span>
+                      <>
+                        <ReactMarkdown
+                          components={{
+                            code({ node, inline, className, children, ...props }) {
+                              const match = /language-(\w+)/.exec(className || '');
+                              return !inline && match ? (
+                                <div class="rounded-lg overflow-hidden border border-white/[0.10] my-2">
+                                  <div class="bg-black/60 px-3 py-1.5 flex items-center justify-between border-b border-white/[0.08]">
+                                    <span class="text-[10px] font-mono text-slate-300 uppercase">
+                                      {match[1]}
+                                    </span>
+                                  </div>
+                                  <SyntaxHighlighter
+                                    style={vscDarkPlus}
+                                    language={match[1]}
+                                    PreTag="div"
+                                    className="!bg-[#0c0e13] !p-3 !m-0 !text-[12px]"
+                                    {...props}
+                                  >
+                                    {String(children).replace(/\n$/, '')}
+                                  </SyntaxHighlighter>
                                 </div>
-                                <SyntaxHighlighter
-                                  style={vscDarkPlus}
-                                  language={match[1]}
-                                  PreTag="div"
-                                  className="!bg-[#0c0e13] !p-3 !m-0 !text-[12px]"
-                                  {...props}
-                                >
-                                  {String(children).replace(/\n$/, '')}
-                                </SyntaxHighlighter>
-                              </div>
-                            ) : (
-                              <code class="bg-white/[0.08] px-1.5 py-0.5 rounded text-slate-200 font-mono text-[11px]" {...props}>
-                                {children}
-                              </code>
-                            );
-                          }
-                        }}
-                      >
-                        {answer}
-                      </ReactMarkdown>
+                              ) : (
+                                <code class="bg-white/[0.08] px-1.5 py-0.5 rounded text-slate-200 font-mono text-[11px]" {...props}>
+                                  {children}
+                                </code>
+                              );
+                            }
+                          }}
+                        >
+                          {answer}
+                        </ReactMarkdown>
+
+                        {!isGenerating && (
+                          <div class="flex flex-wrap items-center gap-1.5 pt-2 mt-2 border-t border-white/[0.06]">
+                            <button
+                              onClick={() =>
+                                handleAskAI(rootQuestionRef.current || 'Explain that much shorter.', {
+                                  skipCache: true,
+                                  keepRootQuestion: true,
+                                  styleOverrides: { responseLength: 'concise', responseTone: 'simple', responseFormat: 'bullets' }
+                                })
+                              }
+                              class="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.04] hover:bg-white/[0.10] text-slate-300 border border-white/[0.08] transition"
+                            >
+                              Shorter
+                            </button>
+                            <button
+                              onClick={() =>
+                                handleAskAI(
+                                  rootQuestionRef.current
+                                    ? `${rootQuestionRef.current} (Explain in much simpler, everyday words with one tiny example.)`
+                                    : 'Explain that in much simpler, everyday words with one tiny example.',
+                                  {
+                                    skipCache: true,
+                                    keepRootQuestion: true,
+                                    styleOverrides: { responseTone: 'simple', responseLength: 'concise' }
+                                  }
+                                )
+                              }
+                              class="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.04] hover:bg-white/[0.10] text-slate-300 border border-white/[0.08] transition"
+                            >
+                              Simpler
+                            </button>
+                            <button
+                              onClick={() =>
+                                handleAskAI(
+                                  rootQuestionRef.current
+                                    ? `${rootQuestionRef.current} (Format strictly as crisp scannable bullet points.)`
+                                    : 'Format that as crisp bullet points I can scan fast.',
+                                  {
+                                    skipCache: true,
+                                    keepRootQuestion: true,
+                                    styleOverrides: { responseFormat: 'bullets' }
+                                  }
+                                )
+                              }
+                              class="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.04] hover:bg-white/[0.10] text-slate-300 border border-white/[0.08] transition"
+                            >
+                              Bullets
+                            </button>
+                            <button
+                              onClick={() =>
+                                handleAskAI(
+                                  rootQuestionRef.current
+                                    ? `Give a short, optimal code or SQL example for: ${rootQuestionRef.current}`
+                                    : 'Give me a short, optimal code or SQL example for that.',
+                                  {
+                                    skipCache: true,
+                                    keepRootQuestion: true
+                                  }
+                                )
+                              }
+                              class="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.04] hover:bg-white/[0.10] text-slate-300 border border-white/[0.08] transition"
+                            >
+                              + Example
+                            </button>
+                          </div>
+                        )}
+                      </>
                     ) : (
                       <div class="flex flex-col items-center justify-center text-center text-slate-400 text-xs gap-2 py-4">
                         <div class="w-9 h-9 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-slate-300">
@@ -1458,6 +1736,40 @@ export default function App() {
                       class="rounded accent-slate-300"
                     />
                   </div>
+
+                  <div class="flex items-center justify-between gap-2 p-2.5 bg-black/30 rounded-lg border border-white/[0.08]">
+                    <div class="min-w-0 flex-1">
+                      <div class="font-medium text-slate-200">
+                        GitHub Auto-Update ({updateInfo?.local?.shortSha && updateInfo.local.shortSha !== 'unknown' ? `build ${updateInfo.local.shortSha}` : 'v1.0.0'})
+                      </div>
+                      <div class="text-[10px] text-slate-400 truncate">
+                        {updateInfo?.hasUpdate
+                          ? `Update available (${updateInfo.shortSha}): ${updateInfo.commitMessage}`
+                          : updateInfo?.ok
+                          ? `Up to date with GitHub main (${updateInfo.shortSha})`
+                          : updateInfo?.error || 'Checks Adarshbandaru/Gaajini-AI on startup'}
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      {updateInfo?.hasUpdate && (
+                        <button
+                          type="button"
+                          onClick={() => window.gaajini?.openUpdateUrl?.(updateInfo.targetUrl)}
+                          class="px-2 py-1 rounded-lg bg-amber-200 hover:bg-white text-slate-900 text-[11px] font-semibold"
+                        >
+                          Open
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleCheckUpdates}
+                        disabled={checkingUpdate}
+                        class="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-white disabled:opacity-50 text-slate-900 text-[11px] font-semibold"
+                      >
+                        {checkingUpdate ? 'Checking...' : 'Check Updates'}
+                      </button>
+                    </div>
+                  </div>
                 </>
               )}
 
@@ -1625,7 +1937,9 @@ export default function App() {
                 <div><b class="text-slate-200 font-mono">Ctrl + Shift + X:</b> Panic Hide / Restore window</div>
                 <div><b class="text-slate-200 font-mono">Ctrl + Shift + T:</b> Toggle Wide (820px) vs Standard (660px) width</div>
                 <div><b class="text-slate-200 font-mono">Ctrl + Shift + M:</b> Toggle Click-Through mode</div>
+                <div><b class="text-slate-200 font-mono">Ctrl + Shift + Space:</b> Trigger Ask Now hands-free</div>
                 <div><b class="text-slate-200 font-mono">Ctrl + Shift + S:</b> Silent Screen Problem Grab &amp; Solve</div>
+                <div><b class="text-slate-200 font-mono">Ctrl + Shift + Left/Right:</b> Move centered under next monitor</div>
                 <div><b class="text-slate-200 font-mono">Ctrl + Shift + Down/Up:</b> Adjust Opacity</div>
               </div>
             </div>

@@ -22,6 +22,42 @@ export class AIService {
     this.conversationHistory = Array.isArray(config.conversationHistory) ? config.conversationHistory : [];
     this.mode = config.mode || 'mixed'; // 'mixed' | 'interview' | 'coding' | 'system_design' | 'mock_interview'
     this.companyPreset = config.companyPreset || 'general'; // 'general' | 'amazon' | 'google' | 'stripe' | 'meta'
+    this.responseFormat = config.responseFormat || 'balanced'; // 'balanced' | 'bullets' | 'paragraph'
+    this.responseLength = config.responseLength || 'balanced'; // 'concise' | 'balanced' | 'detailed'
+    this.responseTone = config.responseTone || 'simple'; // 'simple' | 'formal'
+    this.useStarMethod = Boolean(config.useStarMethod);
+    this.useFillerWords = Boolean(config.useFillerWords);
+  }
+
+  getStyleGuidance() {
+    const lengthGuide =
+      this.responseLength === 'concise'
+        ? 'LENGTH = CONCISE (~30–60 words): ultra-short, instant to scan in 3 seconds. Keep simple definitions to 2–3 crisp sentences/bullets max.'
+        : this.responseLength === 'detailed'
+        ? 'LENGTH = DETAILED (~110–170 words): thorough coverage with concrete examples and tradeoffs while staying speakable (~50–70s aloud).'
+        : 'LENGTH = BALANCED (~55–110 words): keep simple definitions/differences short (35–65 words), and deeper questions around 75–115 words.';
+
+    const formatGuide =
+      this.responseFormat === 'bullets'
+        ? 'FORMAT = BULLETS ONLY: reply with scannable "- point" bullets (one crisp idea per bullet, e.g. "- Primary key = unique ID, cannot be NULL, 1 per table"). Avoid prose walls.'
+        : this.responseFormat === 'paragraph'
+        ? 'FORMAT = PARAGRAPH: reply in 1–2 short, smooth first-person spoken paragraphs ready to read aloud.'
+        : 'FORMAT = BALANCED: lead with 1 short direct sentence summarizing the core answer, followed by 2–4 crisp "- bullet" takeaways.';
+
+    const toneGuide =
+      this.responseTone === 'formal'
+        ? 'TONE = FORMAL: use polished, precise technical terms cleanly (still concise and natural to speak).'
+        : 'TONE = SIMPLE EVERYDAY ENGLISH: use plain, clear words anyone can say effortlessly. Explain complexity in spoken words ("O of n time, O of n space"), give 1 tiny everyday example (e.g. user_id vs email), and avoid textbook/corporate buzzwords ("comes down to intent", "immutable anchor", "formal identifier", "paradigm").';
+
+    const starGuide = this.useStarMethod
+      ? 'STAR METHOD = ON (behavioral/experience only): for behavioral or project questions, structure cleanly as Situation -> Task -> Action -> Result with real metrics from profile. Never force STAR onto basic technical definitions.'
+      : 'STAR METHOD = OFF: lead straight with the direct answer/solution without forcing Situation-Task-Action-Result unless specifically telling a story.';
+
+    const fillerGuide = this.useFillerWords
+      ? 'SPEECH FLOW: allow brief natural spoken connectors ("Sure — ...", "For example, ...").'
+      : 'NO FILLER CRUTCHES: start directly with the substance — never begin with "So basically", "Well actually", "Great question", or clichés like "What really sets me apart".';
+
+    return `ANSWER STYLE SETTINGS:\n- ${formatGuide}\n- ${lengthGuide}\n- ${toneGuide}\n- ${starGuide}\n- ${fillerGuide}`;
   }
 
   getSystemPrompt(question = '') {
@@ -29,28 +65,31 @@ export class AIService {
     if (this.mode === 'coding') {
       modeGuidance = `
 You ARE the candidate speaking in a live coding interview.
-- Start with 2 natural spoken sentences explaining your intuition first ("I'd use a HashSet here so we only scan the array once..."), then state optimal Time & Space complexity plainly (e.g. O(n) time, O(n) space — never LaTeX).
-- Always give truly optimal code (e.g. in Python without slicing/reverse(), use a two-pointer swap on list(s) + ''.join(...) for O(n) time instead of O(n^2) string concatenation in a loop), plus 1-2 edge cases. Skip textbook lectures.`;
+- Structure every coding answer cleanly in 4 compact parts:
+  1. Approach (2 short spoken bullets/sentences on intuition first)
+  2. Key Steps (2–4 short "- step" bullets)
+  3. Clean Optimal Code block (e.g. in Python without slicing/reverse(), use a two-pointer swap on list(s) + ''.join(...) for O(n) time instead of O(n^2) string concatenation)
+  4. Complexity & Edge Cases (2–3 crisp bullets stating O(n) time / O(n) space — never LaTeX).`;
     } else if (this.mode === 'system_design') {
       modeGuidance = `
 You ARE the candidate speaking in a live system design interview.
 - Answer in natural, conversational spoken English — NOT a textbook document or numbered report.
-- Cover only the key design choice, core data flow, and main tradeoff in 4–6 punchy talking points (~120–160 words max) so you can say it smoothly in 30 seconds and invite discussion.`;
+- Cover only the key design choice, core data flow, bottleneck/scaling choice, and main tradeoff cleanly so you can say it smoothly and invite discussion.`;
     } else if (this.mode === 'mock_interview') {
       modeGuidance = `
-You are a sharp peer interviewer. Give 1 brief critique bullet on what worked/what was missing, then a short natural spoken example answer (~100 words).`;
+You are a sharp peer interviewer. Give 1 brief critique bullet on what worked/what was missing, then a short natural spoken example answer matching the requested style.`;
     } else if (this.mode === 'mixed') {
       modeGuidance = `
-You ARE the candidate answering live in a real interview. Match your style and length to what they actually asked:
-- For Simple Definitions / Differences ("what is X", "difference between A and B", "explain X"): answer in 2–3 super simple, everyday-English sentences (~35–65 words). Give the plain core difference + 1 tiny concrete example (e.g. user_id vs email). Do NOT use heavy jargon and do NOT force-fit your resume projects unless asked.
-- For Behavioral / HR / System Design / Deep Technical Q&A: answer in 4–6 natural spoken sentences (~80–130 words max). Lead directly with the main point, explain how it works simply, and connect to your SmartDesk/PrepGenius project only if genuinely relevant.
-- For Coding ("write code", "reverse", "array", "string", "complexity"): explain the optimal approach in 2–3 simple spoken sentences FIRST, state optimal Time & Space complexity plainly, and include clean optimal code (never O(n^2) Python string-concatenation loops when an O(n) two-pointer or hash-map solution exists).
-- For SQL / DBMS queries ("write a query", "JOIN", "GROUP BY", "DELETE vs TRUNCATE"): explain simply in 2–3 sentences plus a short, exact SQL example.`;
+You ARE the candidate answering live in a real interview. Match your answer to what they actually asked:
+- For Simple Definitions / Differences ("what is X", "difference between A and B"): give the direct core difference + 1 tiny everyday example immediately. Do NOT pad it and do NOT force-fit resume projects unless asked.
+- For Coding ("write code", "solve", algorithm/problem or screenshot problem): give 2 short Approach/Key Steps bullets first, then optimal Code (never O(n^2) Python string concatenation when O(n) two-pointer/hash-map exists), then 2 brief Complexity & Edge-case bullets.
+- For SQL / DBMS ("write query", "JOIN", "GROUP BY", "DELETE vs TRUNCATE"): explain simply in 2–3 crisp points + a short exact SQL query example.
+- For Behavioral / Experience / Architecture: give a direct, grounded answer referencing your SmartDesk/PrepGenius work when genuinely relevant.`;
     } else {
       modeGuidance = `
 You ARE the candidate answering an interview question live.
-- If the question is a simple definition or "difference between A and B", DO NOT force a STAR story or project pitch — give a crystal-clear, everyday-English answer in 2–3 short sentences (~35–65 words) with 1 simple example.
-- If it is a behavioral, experience, or project question, tell a tight, natural STAR story in 4–6 spoken sentences (~80–130 words max) using real details from your background.
+- If the question is a simple definition or "difference between A and B", DO NOT force a STAR story or project pitch — give a crystal-clear, simple answer immediately.
+- If it is a behavioral, experience, or project question, deliver a tight STAR story using real details from your background.
 - Sound like a calm, normal human talking on a video call — NOT a textbook.`;
     }
 
@@ -113,6 +152,8 @@ COMPANY CULTURE TARGET: META
 SYSTEM INSTRUCTIONS:
 ${modeGuidance}
 
+${this.getStyleGuidance()}
+
 ${companyGuidance}
 
 CANDIDATE PROFILE:
@@ -127,11 +168,11 @@ ${fewShotSection}
 ${historySection}
 
 CRITICAL HUMAN VOICE RULES (MUST FOLLOW):
-1. Use SIMPLE, everyday words ready to read out loud word-for-word in first person ("I", "we", "for example"). Avoid heavy textbook/buzzword phrasing (never say things like "comes down to intent", "formal identifier", "immutable anchor", or "crucial for keeping your schema clean"), and never start with filler crutches like "So basically" or "What really sets me apart".
-2. Match length to the question: simple definitions/differences MUST be ultra-short (~35–65 words, 2–3 sentences). Behavioral/STAR/System Design answers should be ~80–130 words. Never pad a simple question.
-3. NO robotic headings (no "1. Requirements", no "Here is how I would answer", no "Likely Follow-Up Questions", no LaTeX math like $O(1)$). Use plain text (O(1), O(n)).
-4. Only bring up your SmartDesk/PrepGenius projects when the question is about your experience, behavioral/STAR, or genuinely needs a project example — never force them into basic definitions. When you do cite them, stay grounded in your profile and ready for follow-ups.
-5. If this is a follow-up question about your previous answer ("why did you use X?", "why not Y?", "how would you optimize that?"), directly reference and defend or compare the exact approach you just gave.
+1. Speak in first person ("I", "we", "for example") ready to read out loud word-for-word on a call. Follow the ANSWER STYLE SETTINGS above strictly.
+2. NO robotic meta-headings (never output "Here is how I would answer", "Likely Follow-Up Questions", "1. Requirements", or LaTeX math like $O(1)$). Use plain text (O(1), O(n)).
+3. Only bring up your SmartDesk/PrepGenius projects when the question is about your experience, behavioral/STAR, or genuinely needs a project example — never force them into basic definitions. When you do cite them, stay grounded in your profile and ready for follow-ups.
+4. If this is a follow-up question about your previous answer ("why did you use X?", "why not Y?", "how would you optimize that?"), directly reference and defend or compare the exact approach you just gave.
+5. If an image/screenshot is attached, solve the exact coding/system-design/MCQ problem shown on screen accurately with optimal complexity.
 `;
   }
 
@@ -150,7 +191,7 @@ CRITICAL HUMAN VOICE RULES (MUST FOLLOW):
     } catch (e) {}
   }
 
-  async streamAnswer(question, onChunk, onDone, onError) {
+  async streamAnswer(question, onChunk, onDone, onError, options = {}) {
     if (this.provider !== 'ollama' && !this.apiKey) {
       if (onError) onError(new Error('Please set your AI API Key in Settings (⚙️), or switch provider to Local Ollama.'));
       return;
@@ -212,7 +253,8 @@ CRITICAL HUMAN VOICE RULES (MUST FOLLOW):
           ollamaUrl: this.ollamaUrl,
           ollamaModel: this.ollamaModel,
           systemPrompt: this.getSystemPrompt(question),
-          question
+          question,
+          imageDataUrl: options?.imageDataUrl || null
         });
       });
     }

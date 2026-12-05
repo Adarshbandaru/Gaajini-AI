@@ -17,19 +17,47 @@ if (typeof electronModule === 'string' || process.env.ELECTRON_RUN_AS_NODE !== u
 }
 
 const { app, BrowserWindow, ipcMain, globalShortcut, screen, desktopCapturer, shell } = electronModule;
+const { execSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
 
+const GITHUB_REPO = 'Adarshbandaru/Gaajini-AI';
+const GITHUB_BRANCH = 'main';
+const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
+const GITHUB_COMMITS_URL = `https://github.com/${GITHUB_REPO}/commits/${GITHUB_BRANCH}`;
+
+if (process.platform === 'win32') {
+  if (app.isPackaged) {
+    app.setAppUserModelId('com.gaajini.ai');
+  }
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+}
+
 let mainWindow = null;
+let topOrderInterval = null;
+let updateBootTimer = null;
+let updatePollInterval = null;
+let latestUpdateStatus = null;
 let isStealthActive = true;
 let isClickThrough = false;
 let currentOpacity = 0.96;
 let isCameraAnchor = false;
 let currentWindowWidth = 660;
+let currentScreenIndex = -1;
+
+function applyStealthWindowProtection(win) {
+  if (!win || win.isDestroyed()) return;
+  win.setSkipTaskbar(true);
+  win.setContentProtection(isStealthActive);
+  win.setAlwaysOnTop(true, 'screen-saver', 1);
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+}
 
 function getCenteredCameraBounds(winWidth, winHeight) {
+  const displays = screen.getAllDisplays();
   const display =
+    (currentScreenIndex >= 0 && displays[currentScreenIndex]) ||
     (mainWindow && !mainWindow.isDestroyed() ? screen.getDisplayMatching(mainWindow.getBounds()) : null) ||
     screen.getPrimaryDisplay();
   const bounds = display.bounds;
@@ -50,7 +78,7 @@ function toggleCameraAnchor() {
   currentWindowWidth = currentWindowWidth >= 800 ? 660 : 820;
   const cur = mainWindow.getBounds();
   mainWindow.setBounds(getCenteredCameraBounds(currentWindowWidth, cur.height));
-  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  applyStealthWindowProtection(mainWindow);
   mainWindow.moveTop();
   const isWide = currentWindowWidth >= 800;
   mainWindow.webContents.send('status-update', { isWide });
@@ -84,12 +112,15 @@ function createStealthOverlay() {
     minWidth: 480,
     frame: false,
     transparent: true,
+    roundedCorners: false,
+    hasShadow: false,
     alwaysOnTop: true,
     skipTaskbar: true,
+    hiddenInMissionControl: true,
     resizable: false,
-    hasShadow: false,
     focusable: true,
-    show: true,
+    show: false,
+    type: process.platform === 'win32' ? 'toolbar' : 'panel',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -97,6 +128,11 @@ function createStealthOverlay() {
       backgroundThrottling: false
     }
   });
+
+  mainWindow.webContents.setBackgroundThrottling(false);
+
+  // Apply WDA_EXCLUDEFROMCAPTURE + WS_EX_TOOLWINDOW before mapping any visible frame
+  applyStealthWindowProtection(mainWindow);
 
   // Log renderer console messages to terminal for instant diagnostics
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
@@ -108,15 +144,28 @@ function createStealthOverlay() {
   });
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow.setSkipTaskbar(true);
+    applyStealthWindowProtection(mainWindow);
     mainWindow.show();
+    applyStealthWindowProtection(mainWindow);
     mainWindow.focus();
   });
 
-  // WDA_EXCLUDEFROMCAPTURE (Windows) / NSWindowSharingNone (macOS)
-  mainWindow.setSkipTaskbar(true);
-  mainWindow.setContentProtection(isStealthActive);
-  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  mainWindow.on('show', () => {
+    applyStealthWindowProtection(mainWindow);
+  });
+
+  if (process.platform === 'win32') {
+    if (topOrderInterval) clearInterval(topOrderInterval);
+    topOrderInterval = setInterval(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+        mainWindow.setContentProtection(isStealthActive);
+      } else if (topOrderInterval) {
+        clearInterval(topOrderInterval);
+        topOrderInterval = null;
+      }
+    }, 1000);
+  }
 
   const distIndexPath = path.join(__dirname, '../../dist/renderer/index.html');
   if (process.env.ELECTRON_START_URL) {
@@ -128,6 +177,10 @@ function createStealthOverlay() {
   }
 
   mainWindow.on('closed', () => {
+    if (topOrderInterval) {
+      clearInterval(topOrderInterval);
+      topOrderInterval = null;
+    }
     stopLoopbackCapture();
     mainWindow = null;
   });
@@ -206,13 +259,35 @@ function setupHotkeys() {
         thumbnailSize: { width: 1920, height: 1080 }
       });
       if (sources && sources.length > 0) {
-        const screenshotDataUrl = sources[0].thumbnail.toDataURL();
+        const jpegBuf = sources[0].thumbnail.toJPEG(80);
+        const screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
         mainWindow.webContents.send('screen-captured', screenshotDataUrl);
       }
     } catch (err) {
       console.error('Failed to capture screen:', err);
     }
   });
+
+  // Hands-free Ask Now Hotkey (works even in Click-Through mode): Ctrl+Shift+Space
+  globalShortcut.register('CommandOrControl+Shift+Space', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('shortcut-action', 'ask-now');
+  });
+
+  // Multi-Monitor Camera-Center Switch (Ctrl+Shift+Left / Ctrl+Shift+Right)
+  const moveDisplayBy = (delta) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const displays = screen.getAllDisplays();
+    if (displays.length <= 1) return;
+    const curDisplay = screen.getDisplayMatching(mainWindow.getBounds());
+    const idx = Math.max(0, displays.findIndex((d) => d.id === curDisplay.id));
+    currentScreenIndex = (idx + delta + displays.length) % displays.length;
+    const cur = mainWindow.getBounds();
+    mainWindow.setBounds(getCenteredCameraBounds(currentWindowWidth, cur.height));
+    applyStealthWindowProtection(mainWindow);
+  };
+  globalShortcut.register('CommandOrControl+Shift+Left', () => moveDisplayBy(-1));
+  globalShortcut.register('CommandOrControl+Shift+Right', () => moveDisplayBy(1));
 }
 
 function stopLoopbackCapture() {
@@ -272,6 +347,7 @@ ipcMain.on('resize-window-bounds', (_event, payload) => {
     Math.abs(cur.y - next.y) >= 2
   ) {
     mainWindow.setBounds(next);
+    applyStealthWindowProtection(mainWindow);
   }
 });
 
@@ -463,6 +539,166 @@ ipcMain.handle('open-web-portal', () => {
   const portalFilePath = fs.existsSync(unpackedPortalPath) ? unpackedPortalPath : rawPortalPath;
   const portalUrl = process.env.GAAJINI_PORTAL_URL || `file://${portalFilePath.replace(/\\/g, '/')}`;
   shell.openExternal(portalUrl);
+  return true;
+});
+
+function getLocalBuildMeta() {
+  const rootDir = path.join(__dirname, '../..');
+  const buildMetaPath = path.join(__dirname, '../../dist/build-meta.json');
+  let version = app.getVersion ? app.getVersion() : '1.0.0';
+  let commitSha = null;
+  let committedAt = null;
+  let commitMessage = '';
+
+  // When running from source repo (npm start), read live git HEAD first
+  if (!app.isPackaged && fs.existsSync(path.join(rootDir, '.git'))) {
+    try {
+      commitSha = execSync('git rev-parse HEAD', { cwd: rootDir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+      committedAt = execSync('git show -s --format=%cI HEAD', { cwd: rootDir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+      commitMessage = execSync('git show -s --format=%s HEAD', { cwd: rootDir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    } catch (e) { }
+  }
+
+  if (!commitSha && fs.existsSync(buildMetaPath)) {
+    try {
+      const stamped = JSON.parse(fs.readFileSync(buildMetaPath, 'utf-8'));
+      version = stamped.version || version;
+      commitSha = stamped.commitSha || null;
+      committedAt = stamped.committedAt || stamped.builtAt || null;
+      commitMessage = stamped.commitMessage || '';
+    } catch (e) { }
+  }
+
+  return {
+    version,
+    commitSha,
+    shortSha: commitSha ? commitSha.slice(0, 7) : 'unknown',
+    committedAt,
+    commitMessage
+  };
+}
+
+async function fetchGitHubJson(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const resp = await fetch(url, {
+      headers: {
+        'User-Agent': 'Gaajini-AI-Updater',
+        Accept: 'application/vnd.github+json'
+      },
+      signal: ctrl.signal
+    });
+    if (!resp.ok) return { ok: false, status: resp.status };
+    return { ok: true, data: await resp.json() };
+  } catch (e) {
+    return { ok: false, status: 0, error: e.message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function checkForGitHubUpdates() {
+  const local = getLocalBuildMeta();
+  const commitRes = await fetchGitHubJson(
+    `https://api.github.com/repos/${GITHUB_REPO}/commits/${GITHUB_BRANCH}`
+  );
+
+  if (!commitRes.ok || !commitRes.data?.sha) {
+    const fallback = {
+      ok: false,
+      hasUpdate: false,
+      local,
+      error: commitRes.status === 404 ? 'No commits pushed to main yet' : (commitRes.error || `GitHub HTTP ${commitRes.status}`),
+      checkedAt: new Date().toISOString()
+    };
+    latestUpdateStatus = fallback;
+    return fallback;
+  }
+
+  const remoteCommit = commitRes.data;
+  const remoteSha = remoteCommit.sha;
+  const shortSha = remoteSha.slice(0, 7);
+  const remoteDate = remoteCommit.commit?.committer?.date || remoteCommit.commit?.author?.date || null;
+  const commitMessage = String(remoteCommit.commit?.message || '').split('\n')[0].trim();
+  const commitUrl = remoteCommit.html_url || GITHUB_COMMITS_URL;
+
+  let aheadBy = 0;
+  let hasUpdate = false;
+
+  if (local.commitSha && local.commitSha !== remoteSha) {
+    const compareRes = await fetchGitHubJson(
+      `https://api.github.com/repos/${GITHUB_REPO}/compare/${local.commitSha}...${GITHUB_BRANCH}`
+    );
+    if (compareRes.ok && compareRes.data) {
+      if (compareRes.data.status === 'ahead' && compareRes.data.ahead_by > 0) {
+        hasUpdate = true;
+        aheadBy = compareRes.data.ahead_by;
+      } else if (compareRes.data.status === 'diverged') {
+        const remoteMs = remoteDate ? Date.parse(remoteDate) : 0;
+        const localMs = local.committedAt ? Date.parse(local.committedAt) : 0;
+        hasUpdate = remoteMs > localMs;
+        aheadBy = compareRes.data.ahead_by || 1;
+      }
+    } else if (remoteDate && local.committedAt) {
+      hasUpdate = Date.parse(remoteDate) > Date.parse(local.committedAt);
+      if (hasUpdate) aheadBy = 1;
+    } else {
+      hasUpdate = true;
+      aheadBy = 1;
+    }
+  } else if (!local.commitSha && remoteDate && local.committedAt) {
+    hasUpdate = Date.parse(remoteDate) > Date.parse(local.committedAt);
+    if (hasUpdate) aheadBy = 1;
+  }
+
+  // Check if a GitHub Release has a ready-to-download .exe asset
+  let downloadUrl = GITHUB_RELEASES_URL;
+  let releaseTag = null;
+  const relRes = await fetchGitHubJson(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`);
+  if (relRes.ok && relRes.data) {
+    releaseTag = relRes.data.tag_name || null;
+    const exeAsset = Array.isArray(relRes.data.assets)
+      ? relRes.data.assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'))
+      : null;
+    downloadUrl = exeAsset?.browser_download_url || relRes.data.html_url || GITHUB_RELEASES_URL;
+  }
+
+  const status = {
+    ok: true,
+    hasUpdate,
+    aheadBy,
+    local,
+    remoteSha,
+    shortSha,
+    remoteDate,
+    commitMessage,
+    commitUrl,
+    releaseTag,
+    downloadUrl,
+    targetUrl: downloadUrl !== GITHUB_RELEASES_URL ? downloadUrl : commitUrl,
+    checkedAt: new Date().toISOString()
+  };
+
+  latestUpdateStatus = status;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update-status', status);
+  }
+  return status;
+}
+
+ipcMain.handle('check-for-updates', () => checkForGitHubUpdates());
+ipcMain.handle('get-update-status', () => latestUpdateStatus || { ok: false, hasUpdate: false, local: getLocalBuildMeta() });
+ipcMain.handle('open-update-url', (_event, url) => {
+  const safeFallback = GITHUB_COMMITS_URL;
+  const target =
+    typeof url === 'string' &&
+    (url.startsWith(`https://github.com/${GITHUB_REPO}`) ||
+      url.startsWith(`https://objects.githubusercontent.com/`) ||
+      url.startsWith(`https://release-assets.githubusercontent.com/`))
+      ? url
+      : safeFallback;
+  shell.openExternal(target);
   return true;
 });
 
@@ -673,14 +909,26 @@ async function tryGeminiDirect({ requestId, candidateModel, apiKey, bodyJson, on
   }
 }
 
-async function fetchGeminiWithFallback({ requestId, model, apiKey, fullPrompt, onChunk, parentSignal }) {
+function parseImageDataUrl(imageDataUrl) {
+  if (!imageDataUrl || typeof imageDataUrl !== 'string') return null;
+  const match = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!match) return null;
+  return { mimeType: match[1], base64: match[2] };
+}
+
+async function fetchGeminiWithFallback({ requestId, model, apiKey, fullPrompt, imageDataUrl, onChunk, parentSignal }) {
   const discovered = await discoverGeminiFlashModels(apiKey);
   const baseFastFallbacks = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-3.6-flash', 'gemini-3.8-flash'];
   const pinned = lastWorkingModelCache.get(apiKey);
   const candidates = [...new Set([...(pinned ? [pinned] : []), ...discovered, ...baseFastFallbacks])];
+  const parsedImg = parseImageDataUrl(imageDataUrl);
+  const parts = [{ text: fullPrompt }];
+  if (parsedImg) {
+    parts.push({ inlineData: { mimeType: parsedImg.mimeType, data: parsedImg.base64 } });
+  }
   const bodyJson = JSON.stringify({
-    contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
-    generationConfig: { temperature: 0.45, maxOutputTokens: 850 }
+    contents: [{ role: 'user', parts }],
+    generationConfig: { temperature: 0.45, maxOutputTokens: 950 }
   });
 
   let lastError = null;
@@ -720,7 +968,7 @@ ipcMain.on('ai-stream-cancel', (_event, requestId) => {
 });
 
 ipcMain.on('ai-stream-start', async (event, req) => {
-  const { requestId, provider, model, apiKey, ollamaUrl, ollamaModel, systemPrompt, question } = req || {};
+  const { requestId, provider, model, apiKey, ollamaUrl, ollamaModel, systemPrompt, question, imageDataUrl } = req || {};
   const parentCtrl = new AbortController();
   if (requestId) activeStreamControllers.set(requestId, parentCtrl);
   const send = (channel, payload) => {
@@ -743,12 +991,19 @@ ipcMain.on('ai-stream-start', async (event, req) => {
         model: model || provider,
         apiKey,
         fullPrompt: `${systemPrompt}\n\nINTERVIEWER QUESTION OR QUERY:\n${question}`,
+        imageDataUrl,
         onChunk,
         parentSignal: parentCtrl.signal
       });
     } else if (provider === 'openai') {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 30000);
+      const userContent = imageDataUrl
+        ? [
+            { type: 'text', text: question },
+            { type: 'image_url', image_url: { url: imageDataUrl } }
+          ]
+        : question;
       const resp = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
@@ -757,7 +1012,7 @@ ipcMain.on('ai-stream-start', async (event, req) => {
           stream: true,
           messages: [
             { role: 'system', content: systemPrompt },
-            { role: 'user', content: question }
+            { role: 'user', content: userContent }
           ],
           temperature: 0.3
         }),
@@ -780,6 +1035,13 @@ ipcMain.on('ai-stream-start', async (event, req) => {
     } else if (provider === 'claude') {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 30000);
+      const parsedImg = parseImageDataUrl(imageDataUrl);
+      const claudeContent = parsedImg
+        ? [
+            { type: 'image', source: { type: 'base64', media_type: parsedImg.mimeType, data: parsedImg.base64 } },
+            { type: 'text', text: question }
+          ]
+        : question;
       const resp = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: {
@@ -792,7 +1054,7 @@ ipcMain.on('ai-stream-start', async (event, req) => {
           max_tokens: 2048,
           stream: true,
           system: systemPrompt,
-          messages: [{ role: 'user', content: question }]
+          messages: [{ role: 'user', content: claudeContent }]
         }),
         signal: ctrl.signal
       });
@@ -865,15 +1127,25 @@ ipcMain.on('ai-stream-start', async (event, req) => {
 app.whenReady().then(() => {
   startProfileSyncServer();
   createStealthOverlay();
+  updateBootTimer = setTimeout(() => {
+    checkForGitHubUpdates();
+  }, 3500);
+  updatePollInterval = setInterval(() => {
+    checkForGitHubUpdates();
+  }, 30 * 60 * 1000);
 });
 
 app.on('window-all-closed', () => {
+  if (updateBootTimer) clearTimeout(updateBootTimer);
+  if (updatePollInterval) clearInterval(updatePollInterval);
   stopLoopbackCapture();
   globalShortcut.unregisterAll();
   if (process.platform !== 'darwin') app.quit();
 });
 
 app.on('will-quit', () => {
+  if (updateBootTimer) clearTimeout(updateBootTimer);
+  if (updatePollInterval) clearInterval(updatePollInterval);
   if (syncServer) {
     try { syncServer.close(); } catch (e) { }
   }

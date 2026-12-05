@@ -29,6 +29,11 @@ contextBridge.exposeInMainWorld('gaajini', {
     ipcRenderer.on('screen-captured', handler);
     return () => ipcRenderer.removeListener('screen-captured', handler);
   },
+  onShortcutAction: (callback) => {
+    const handler = (_event, action) => callback(action);
+    ipcRenderer.on('shortcut-action', handler);
+    return () => ipcRenderer.removeListener('shortcut-action', handler);
+  },
 
   // Web Portal & Persistent Profile Storage
   openWebPortal: () => ipcRenderer.invoke('open-web-portal'),
@@ -38,6 +43,16 @@ contextBridge.exposeInMainWorld('gaajini', {
     const handler = (_event, profile) => callback(profile);
     ipcRenderer.on('profile-synced', handler);
     return () => ipcRenderer.removeListener('profile-synced', handler);
+  },
+
+  // GitHub Commit Update Checker
+  checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+  getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
+  openUpdateUrl: (url) => ipcRenderer.invoke('open-update-url', url),
+  onUpdateStatus: (callback) => {
+    const handler = (_event, status) => callback(status);
+    ipcRenderer.on('update-status', handler);
+    return () => ipcRenderer.removeListener('update-status', handler);
   },
 
   // Main-process AI Streaming (reliable Node HTTP/TLS + automatic fallbacks)

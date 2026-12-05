@@ -1,0 +1,68 @@
+{
+  "name": "gaajini-ai",
+  "productName": "Gaajini AI",
+  "version": "1.0.0",
+  "description": "Next-Gen Stealth AI Interview Co-pilot - Better, Faster, Undetectable",
+  "main": "src/main/main.js",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && node scripts/launch.js\"",
+    "build:renderer": "vite build",
+    "build:exe": "npm run build:renderer && node -e \"require('fs').copyFileSync('src/renderer/public/pcm-worklet.js', 'dist/renderer/pcm-worklet.js')\" && electron-builder --win portable",
+    "start": "node scripts/launch.js",
+    "portal": "node scripts/portal.js"
+  },
+  "build": {
+    "appId": "com.gaajini.ai",
+    "productName": "Gaajini AI",
+    "directories": {
+      "output": "release"
+    },
+    "asar": true,
+    "asarUnpack": [
+      "src/main/native/*.node",
+      "web-portal/**"
+    ],
+    "files": [
+      "src/main/**/*",
+      "src/services/**/*",
+      "dist/renderer/**/*",
+      "web-portal/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "Gaajini-AI-${version}-Portable.exe"
+    }
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "electron-audio-loopback": "^1.0.6",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-markdown": "^9.0.1",
+    "react-syntax-highlighter": "^15.6.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/ws": "^8.5.13",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.7.0",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.0",
+    "electron-builder": "^26.18.0",
+    "postcss": "^8.5.33",
+    "tailwindcss": "^3.4.19",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.1",
+    "wait-on": "^8.0.1"
+  }
+}

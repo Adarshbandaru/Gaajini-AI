@@ -1,0 +1,882 @@
+// Self-healing Electron runner guard:
+// If launched while ELECTRON_RUN_AS_NODE is set in environment (e.g. from IDE terminal),
+// electron.exe runs as plain Node.js instead of Electron GUI.
+// We detect this, clean the environment, and re-spawn into real Electron.
+const electronModule = require('electron');
+if (typeof electronModule === 'string' || process.env.ELECTRON_RUN_AS_NODE !== undefined) {
+  const { spawn } = require('child_process');
+  const electronExe = typeof electronModule === 'string' ? electronModule : require('electron');
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.ELECTRON_RUN_AS_NODE;
+  const child = spawn(electronExe, [__dirname + '/../../', ...process.argv.slice(2)], {
+    stdio: 'inherit',
+    env: cleanEnv
+  });
+  child.on('close', (code) => process.exit(code || 0));
+  return;
+}
+
+const { app, BrowserWindow, ipcMain, globalShortcut, screen, desktopCapturer, shell } = electronModule;
+const path = require('path');
+const fs = require('fs');
+const http = require('http');
+
+let mainWindow = null;
+let isStealthActive = true;
+let isClickThrough = false;
+let currentOpacity = 0.96;
+let isCameraAnchor = false;
+let currentWindowWidth = 660;
+
+function getCenteredCameraBounds(winWidth, winHeight) {
+  const display =
+    (mainWindow && !mainWindow.isDestroyed() ? screen.getDisplayMatching(mainWindow.getBounds()) : null) ||
+    screen.getPrimaryDisplay();
+  const bounds = display.bounds;
+  const workArea = display.workArea;
+  const w = Math.max(480, Math.min(Math.round(winWidth), Math.round(workArea.width * 0.9)));
+  const maxH = Math.max(260, Math.min(Math.round(workArea.height * 0.86), 840));
+  const h = Math.max(56, Math.min(Math.round(winHeight), maxH));
+  return {
+    x: bounds.x + Math.round((bounds.width - w) / 2),
+    y: workArea.y + 4,
+    width: w,
+    height: h
+  };
+}
+
+function toggleCameraAnchor() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  currentWindowWidth = currentWindowWidth >= 800 ? 660 : 820;
+  const cur = mainWindow.getBounds();
+  mainWindow.setBounds(getCenteredCameraBounds(currentWindowWidth, cur.height));
+  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  mainWindow.moveTop();
+  const isWide = currentWindowWidth >= 800;
+  mainWindow.webContents.send('status-update', { isWide });
+  return isWide;
+}
+
+// Native Audio Loopback capture (WASAPI on Windows)
+let nativeAddon = null;
+let activeLoopback = null;
+
+try {
+  const rawNativePath = path.join(__dirname, 'native/gaajini-audio-loopback.node');
+  const unpackedNativePath = rawNativePath.replace('app.asar', 'app.asar.unpacked');
+  const nativePath = fs.existsSync(unpackedNativePath) ? unpackedNativePath : rawNativePath;
+  if (fs.existsSync(nativePath)) {
+    nativeAddon = require(nativePath);
+    console.log('✅ Native WASAPI audio loopback module loaded successfully');
+  }
+} catch (e) {
+  console.warn('Native loopback module not available on this platform:', e.message);
+}
+
+function createStealthOverlay() {
+  const initialBounds = getCenteredCameraBounds(currentWindowWidth, 430);
+
+  mainWindow = new BrowserWindow({
+    width: initialBounds.width,
+    height: initialBounds.height,
+    x: initialBounds.x,
+    y: initialBounds.y,
+    minWidth: 480,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    hasShadow: false,
+    focusable: true,
+    show: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      backgroundThrottling: false
+    }
+  });
+
+  // Log renderer console messages to terminal for instant diagnostics
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
+    console.error(`❌ Renderer failed to load (${errorCode}): ${errorDescription} at ${validatedURL}`);
+  });
+
+  mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
+    console.log(`[Renderer] ${message}`);
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.setSkipTaskbar(true);
+    mainWindow.show();
+    mainWindow.focus();
+  });
+
+  // WDA_EXCLUDEFROMCAPTURE (Windows) / NSWindowSharingNone (macOS)
+  mainWindow.setSkipTaskbar(true);
+  mainWindow.setContentProtection(isStealthActive);
+  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+
+  const distIndexPath = path.join(__dirname, '../../dist/renderer/index.html');
+  if (process.env.ELECTRON_START_URL) {
+    mainWindow.loadURL(process.env.ELECTRON_START_URL);
+  } else if (fs.existsSync(distIndexPath)) {
+    mainWindow.loadFile(distIndexPath);
+  } else {
+    mainWindow.loadURL('http://localhost:5173');
+  }
+
+  mainWindow.on('closed', () => {
+    stopLoopbackCapture();
+    mainWindow = null;
+  });
+
+  setupHotkeys();
+}
+
+function setupHotkeys() {
+  // Camera Anchor Mode: Teleprompter directly under webcam for zero eye-movement (Ctrl+Shift+T or Ctrl+Shift+H)
+  try {
+    globalShortcut.register('CommandOrControl+Shift+T', () => {
+      toggleCameraAnchor();
+    });
+  } catch (e) {
+    console.error('Failed to register Ctrl+Shift+T:', e);
+  }
+
+  try {
+    globalShortcut.register('CommandOrControl+Shift+H', () => {
+      toggleCameraAnchor();
+    });
+  } catch (e) {
+    console.error('Failed to register Ctrl+Shift+H:', e);
+  }
+
+  // DevTools Toggle for diagnostics (Ctrl+Shift+I)
+  globalShortcut.register('CommandOrControl+Shift+I', () => {
+    if (!mainWindow) return;
+    if (mainWindow.webContents.isDevToolsOpened()) {
+      mainWindow.webContents.closeDevTools();
+    } else {
+      mainWindow.webContents.openDevTools({ mode: 'detach' });
+    }
+  });
+
+  // Panic Key: Instantly toggle show/hide (Ctrl+Shift+X or Cmd+Shift+X)
+  globalShortcut.register('CommandOrControl+Shift+X', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isVisible()) {
+      mainWindow.hide();
+    } else {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  // Click-Through Toggle: Pass all clicks & hover cursors to windows underneath (Ctrl+Shift+M)
+  globalShortcut.register('CommandOrControl+Shift+M', () => {
+    if (!mainWindow) return;
+    isClickThrough = !isClickThrough;
+    mainWindow.setIgnoreMouseEvents(isClickThrough);
+    mainWindow.webContents.send('status-update', { isClickThrough });
+  });
+
+  // Opacity Controls: Ghost Mode (Ctrl+Shift+Down / Ctrl+Shift+Up)
+  globalShortcut.register('CommandOrControl+Shift+Down', () => {
+    if (!mainWindow) return;
+    currentOpacity = Math.max(0.15, currentOpacity - 0.1);
+    mainWindow.setOpacity(currentOpacity);
+    mainWindow.webContents.send('status-update', { opacity: currentOpacity });
+  });
+
+  globalShortcut.register('CommandOrControl+Shift+Up', () => {
+    if (!mainWindow) return;
+    currentOpacity = Math.min(1.0, currentOpacity + 0.1);
+    mainWindow.setOpacity(currentOpacity);
+    mainWindow.webContents.send('status-update', { opacity: currentOpacity });
+  });
+
+  // Screenshot / Vision Solve Hotkey: Snap current screen region for AI (Ctrl+Shift+S)
+  globalShortcut.register('CommandOrControl+Shift+S', async () => {
+    if (!mainWindow) return;
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: 1920, height: 1080 }
+      });
+      if (sources && sources.length > 0) {
+        const screenshotDataUrl = sources[0].thumbnail.toDataURL();
+        mainWindow.webContents.send('screen-captured', screenshotDataUrl);
+      }
+    } catch (err) {
+      console.error('Failed to capture screen:', err);
+    }
+  });
+}
+
+function stopLoopbackCapture() {
+  if (activeLoopback) {
+    try {
+      activeLoopback.stop();
+    } catch (e) { }
+    activeLoopback = null;
+  }
+}
+
+// IPC Handlers
+ipcMain.handle('toggle-camera-anchor', () => {
+  return toggleCameraAnchor();
+});
+
+ipcMain.handle('set-stealth', (event, enabled) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    isStealthActive = !!enabled;
+    mainWindow.setContentProtection(isStealthActive);
+    return isStealthActive;
+  }
+  return false;
+});
+
+ipcMain.handle('set-click-through', (event, enabled) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    isClickThrough = !!enabled;
+    mainWindow.setIgnoreMouseEvents(isClickThrough);
+    return isClickThrough;
+  }
+  return false;
+});
+
+ipcMain.handle('set-opacity', (event, opacity) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    currentOpacity = Math.min(1.0, Math.max(0.1, Number(opacity)));
+    mainWindow.setOpacity(currentOpacity);
+    return currentOpacity;
+  }
+  return 1.0;
+});
+
+ipcMain.on('resize-window-bounds', (_event, payload) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const cur = mainWindow.getBounds();
+  const desiredWidth = payload && typeof payload === 'object' ? Number(payload.width) : currentWindowWidth;
+  const desiredHeight = payload && typeof payload === 'object' ? Number(payload.height) : Number(payload);
+  if (desiredWidth && !Number.isNaN(desiredWidth)) {
+    currentWindowWidth = desiredWidth;
+  }
+  const next = getCenteredCameraBounds(currentWindowWidth, Number(desiredHeight) || cur.height);
+  if (
+    Math.abs(cur.height - next.height) >= 4 ||
+    Math.abs(cur.width - next.width) >= 6 ||
+    Math.abs(cur.x - next.x) >= 2 ||
+    Math.abs(cur.y - next.y) >= 2
+  ) {
+    mainWindow.setBounds(next);
+  }
+});
+
+ipcMain.handle('minimize-window', () => {
+  if (mainWindow) mainWindow.minimize();
+});
+
+ipcMain.handle('close-window', () => {
+  if (mainWindow) mainWindow.close();
+});
+
+// Audio Loopback Handlers
+ipcMain.handle('list-audio-devices', () => {
+  if (nativeAddon && nativeAddon.listOutputDevices) {
+    try {
+      return nativeAddon.listOutputDevices();
+    } catch (e) {
+      console.error('Error listing output devices:', e);
+    }
+  }
+  return [];
+});
+
+ipcMain.handle('start-system-loopback', (event, deviceId) => {
+  if (!nativeAddon || !nativeAddon.OutputLoopbackCapture) {
+    return { ok: false, error: 'Native loopback addon not supported on this platform' };
+  }
+
+  stopLoopbackCapture();
+
+  try {
+    const devices = nativeAddon.listOutputDevices ? nativeAddon.listOutputDevices() : [];
+    const targetDevice =
+      (deviceId && devices.find((d) => d.id === deviceId)) ||
+      devices.find((d) => d.isDefault) ||
+      devices[0];
+    const targetId = targetDevice ? targetDevice.id : deviceId;
+    if (!targetId) {
+      return { ok: false, error: 'No Windows audio output device found.' };
+    }
+
+    const capture = new nativeAddon.OutputLoopbackCapture();
+    // OutputLoopbackCapture emits 16kHz mono Float32Array(160) frames (~10ms).
+    // Batch 4 frames (640 samples = 40ms) and convert Float32 -> Int16 linear16 for Deepgram.
+    const batch = new Float32Array(640);
+    let batchOffset = 0;
+    let maxAbs = 0;
+    let loggedFirstSignal = false;
+
+    capture.start(
+      targetId,
+      (err, floatChunk) => {
+        if (err) {
+          console.error('[WASAPI] Capture callback error:', err);
+          return;
+        }
+        if (!floatChunk || typeof floatChunk.length !== 'number') return;
+
+        for (let i = 0; i < floatChunk.length; i++) {
+          const v = floatChunk[i];
+          const av = v < 0 ? -v : v;
+          if (av > maxAbs) maxAbs = av;
+          batch[batchOffset++] = v;
+
+          if (batchOffset === batch.length) {
+            if (maxAbs > 0.002 && mainWindow && !mainWindow.isDestroyed()) {
+              if (!loggedFirstSignal) {
+                loggedFirstSignal = true;
+                console.log(`[WASAPI] System audio detected (peak=${maxAbs.toFixed(3)}) -> streaming to STT`);
+              }
+              const pcm16 = new Int16Array(batch.length);
+              for (let j = 0; j < batch.length; j++) {
+                const s = Math.max(-1, Math.min(1, batch[j]));
+                pcm16[j] = s < 0 ? s * 0x8000 : s * 0x7fff;
+              }
+              mainWindow.webContents.send('loopback-audio-chunk', Buffer.from(pcm16.buffer));
+            }
+            batchOffset = 0;
+            maxAbs = 0;
+          }
+        }
+      },
+      (cbErr) => {
+        console.error('[WASAPI] Loopback error:', cbErr);
+      }
+    );
+
+    activeLoopback = capture;
+    console.log(`🎧 [WASAPI] Loopback active on: ${targetDevice ? targetDevice.name : targetId}`);
+    return { ok: true, deviceName: targetDevice?.name };
+  } catch (err) {
+    console.error('Failed to start WASAPI loopback:', err);
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('stop-system-loopback', () => {
+  stopLoopbackCapture();
+  return { ok: true };
+});
+
+// Web Portal Sync & Local Receiver (127.0.0.1:3847)
+let syncServer = null;
+function getProfileFilePath() {
+  return path.join(app.getPath('userData'), 'gaajini-profile.json');
+}
+
+function startProfileSyncServer() {
+  if (syncServer) return;
+  syncServer = http.createServer((req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (req.method === 'GET' && req.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, app: 'gaajini-ai' }));
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/sync') {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+        if (body.length > 2 * 1024 * 1024) req.destroy();
+      });
+      req.on('end', () => {
+        try {
+          const parsed = JSON.parse(body);
+          fs.writeFileSync(getProfileFilePath(), JSON.stringify(parsed, null, 2), 'utf-8');
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('profile-synced', parsed);
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message }));
+        }
+      });
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  syncServer.on('error', (err) => {
+    console.warn('Profile sync server unavailable:', err.message);
+  });
+  syncServer.listen(3847, '127.0.0.1', () => {
+    console.log('🌐 Gaajini Profile Sync listener ready on http://127.0.0.1:3847');
+  });
+}
+
+ipcMain.handle('get-saved-profile', () => {
+  try {
+    const p = getProfileFilePath();
+    if (fs.existsSync(p)) {
+      return JSON.parse(fs.readFileSync(p, 'utf-8'));
+    }
+  } catch (e) { }
+  return null;
+});
+
+ipcMain.handle('save-profile', (_event, profileData) => {
+  try {
+    if (!profileData || typeof profileData !== 'object') return { ok: false };
+    const p = getProfileFilePath();
+    const existing = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf-8')) : {};
+    const merged = { ...existing, ...profileData, updatedAt: new Date().toISOString() };
+    fs.writeFileSync(p, JSON.stringify(merged, null, 2), 'utf-8');
+    return { ok: true };
+  } catch (e) {
+    console.error('Failed to persist profile:', e.message);
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle('open-web-portal', () => {
+  const rawPortalPath = path.join(__dirname, '../../web-portal/index.html');
+  const unpackedPortalPath = rawPortalPath.replace('app.asar', 'app.asar.unpacked');
+  const portalFilePath = fs.existsSync(unpackedPortalPath) ? unpackedPortalPath : rawPortalPath;
+  const portalUrl = process.env.GAAJINI_PORTAL_URL || `file://${portalFilePath.replace(/\\/g, '/')}`;
+  shell.openExternal(portalUrl);
+  return true;
+});
+
+// High-reliability Main-Process AI Streamer (bypasses Chromium CORS/file:// TLS quirks)
+async function readLineBufferedStream(body, parseLine) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+    for (const line of lines) parseLine(line);
+  }
+  if (buffer.trim()) parseLine(buffer);
+}
+
+const discoveredFlashCache = new Map();
+const lastWorkingModelCache = new Map();
+const activeStreamControllers = new Map();
+
+async function discoverGeminiFlashModels(apiKey) {
+  if (discoveredFlashCache.has(apiKey)) {
+    return discoveredFlashCache.get(apiKey);
+  }
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`, {
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!resp.ok) {
+      console.warn(`[AI-Main] /v1beta/models returned HTTP ${resp.status}`);
+      return [];
+    }
+    const data = await resp.json();
+    const models = (data.models || [])
+      .filter(
+        (m) =>
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent') &&
+          /gemini/i.test(m.name)
+      )
+      .map((m) => m.name.replace(/^models\//, ''))
+      .filter((name) => !/tts|image|audio|embedding|live|robotics|computer-use|transcribe|banana/i.test(name));
+
+    // For real-time interview responses, low-latency flash-lite / flash models MUST come first
+    // (heavy reasoning models spend 10-25s thinking before emitting first token).
+    models.sort((a, b) => {
+      const score = (n) => {
+        if (n === 'gemini-3.1-flash-lite') return 20600;
+        if (n === 'gemini-3.5-flash-lite') return 20500;
+        if (n === 'gemini-2.5-flash-lite') return 20300;
+        if (n === 'gemini-flash-lite-latest') return 20200;
+        if (n === 'gemini-flash-latest') return 18000;
+        const isFlash = /flash/i.test(n) ? 10000 : 0;
+        const isLite = /lite/i.test(n) ? 5000 : 0;
+        const m = n.match(/gemini-(\d+)(?:\.(\d+))?/);
+        const ver = m ? Number(m[1]) * 100 + Number(m[2] || 0) : 0;
+        const previewPenalty = /preview|exp/i.test(n) ? -20 : 0;
+        return isFlash + isLite + ver + previewPenalty;
+      };
+      return score(b) - score(a);
+    });
+
+    if (models.length > 0) {
+      console.log(`[AI-Main] Discovered active Gemini models (${models.length}): ${models.join(', ')}`);
+      discoveredFlashCache.set(apiKey, models);
+    }
+    return models;
+  } catch (e) {
+    console.warn(`[AI-Main] Model discovery error: ${e.message}`);
+    return [];
+  }
+}
+
+const isRetryableGeminiStatus = (status) => [404, 429, 500, 502, 503, 504].includes(status);
+
+async function tryGeminiSSE({ requestId, candidateModel, apiKey, bodyJson, onChunk, parentSignal }) {
+  const sseUrl = `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:streamGenerateContent?alt=sse&key=${apiKey}`;
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) throw new Error('Request cancelled');
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
+
+  let gotFirstToken = false;
+  // Fast 4.5s first-token deadline so overloaded models are skipped quickly
+  const firstTokenWatchdog = setTimeout(() => {
+    if (!gotFirstToken) controller.abort();
+  }, 4500);
+  const totalTimeout = setTimeout(() => controller.abort(), 30000);
+
+  try {
+    console.log(`[AI-Main #${requestId}] Trying Gemini SSE (${candidateModel})...`);
+    const t0 = Date.now();
+    const resp = await fetch(sseUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bodyJson,
+      signal: controller.signal
+    });
+    console.log(`[AI-Main #${requestId}] SSE HTTP ${resp.status} (${Date.now() - t0}ms)`);
+
+    if (!resp.ok) {
+      const errText = await resp.text();
+      if (isRetryableGeminiStatus(resp.status)) {
+        return { retryable: true, error: new Error(`Gemini ${resp.status} (${candidateModel}): ${errText}`) };
+      }
+      throw new Error(`Gemini API error (${resp.status}): ${errText}`);
+    }
+
+    let accumulated = '';
+    await readLineBufferedStream(resp.body, (rawLine) => {
+      const line = rawLine.trim();
+      if (!line.startsWith('data: ')) return;
+      const payloadStr = line.slice(6).trim();
+      if (!payloadStr || payloadStr === '[DONE]') return;
+      try {
+        const data = JSON.parse(payloadStr);
+        const parts = data.candidates?.[0]?.content?.parts || [];
+        for (const part of parts) {
+          if (part.text) {
+            if (!gotFirstToken) {
+              gotFirstToken = true;
+              clearTimeout(firstTokenWatchdog);
+              console.log(`[AI-Main #${requestId}] First chunk from ${candidateModel} in ${Date.now() - t0}ms`);
+            }
+            accumulated += part.text;
+            onChunk(part.text, accumulated);
+          }
+        }
+      } catch (e) { }
+    });
+
+    if (accumulated.trim().length > 0) {
+      console.log(`[AI-Main #${requestId}] Completed SSE (${candidateModel}, ${accumulated.length} chars)`);
+      return { ok: true, text: accumulated };
+    }
+    return { retryable: true, error: new Error(`SSE returned 0 chars for ${candidateModel}`) };
+  } catch (err) {
+    if (parentSignal?.aborted) throw new Error('Request cancelled');
+    if (err.name === 'AbortError') {
+      return { retryable: true, error: new Error(`SSE timed out after 4.5s on ${candidateModel}`) };
+    }
+    if (/Gemini (404|429|500|502|503|504)/.test(String(err.message))) {
+      return { retryable: true, error: err };
+    }
+    throw err;
+  } finally {
+    clearTimeout(firstTokenWatchdog);
+    clearTimeout(totalTimeout);
+    if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+  }
+}
+
+async function tryGeminiDirect({ requestId, candidateModel, apiKey, bodyJson, onChunk, parentSignal }) {
+  const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent?key=${apiKey}`;
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) throw new Error('Request cancelled');
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    console.log(`[AI-Main #${requestId}] Trying Gemini direct (${candidateModel})...`);
+    const t0 = Date.now();
+    const resp = await fetch(directUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bodyJson,
+      signal: controller.signal
+    });
+    console.log(`[AI-Main #${requestId}] Direct HTTP ${resp.status} (${Date.now() - t0}ms)`);
+    if (!resp.ok) {
+      const errText = await resp.text();
+      if (isRetryableGeminiStatus(resp.status)) {
+        return { retryable: true, error: new Error(`Gemini ${resp.status} (${candidateModel}): ${errText}`) };
+      }
+      throw new Error(`Gemini API error (${resp.status}): ${errText}`);
+    }
+    const data = await resp.json();
+    const text = (data.candidates?.[0]?.content?.parts || [])
+      .map((p) => p.text || '')
+      .join('')
+      .trim();
+    if (text) {
+      onChunk(text, text);
+      console.log(`[AI-Main #${requestId}] Completed direct (${candidateModel}, ${text.length} chars)`);
+      return { ok: true, text };
+    }
+    return { retryable: true, error: new Error(`Direct returned empty text for ${candidateModel}`) };
+  } catch (err) {
+    if (parentSignal?.aborted) throw new Error('Request cancelled');
+    if (err.name === 'AbortError') {
+      return { retryable: true, error: new Error(`Direct timed out on ${candidateModel}`) };
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+  }
+}
+
+async function fetchGeminiWithFallback({ requestId, model, apiKey, fullPrompt, onChunk, parentSignal }) {
+  const discovered = await discoverGeminiFlashModels(apiKey);
+  const baseFastFallbacks = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-3.6-flash', 'gemini-3.8-flash'];
+  const pinned = lastWorkingModelCache.get(apiKey);
+  const candidates = [...new Set([...(pinned ? [pinned] : []), ...discovered, ...baseFastFallbacks])];
+  const bodyJson = JSON.stringify({
+    contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+    generationConfig: { temperature: 0.45, maxOutputTokens: 850 }
+  });
+
+  let lastError = null;
+
+  // Pass 1: Fast SSE across top 6 fast candidates (each stops in <=4.5s if overloaded/stalled)
+  for (const candidateModel of candidates.slice(0, 6)) {
+    const res = await tryGeminiSSE({ requestId, candidateModel, apiKey, bodyJson, onChunk, parentSignal });
+    if (res.ok) {
+      lastWorkingModelCache.set(apiKey, candidateModel);
+      return res.text;
+    }
+    lastError = res.error;
+    if (pinned === candidateModel) lastWorkingModelCache.delete(apiKey);
+    console.warn(`[AI-Main #${requestId}] Skipping ${candidateModel}: ${res.error.message}`);
+  }
+
+  // Pass 2: Direct :generateContent fallback on top 3 candidates
+  for (const candidateModel of candidates.slice(0, 3)) {
+    const res = await tryGeminiDirect({ requestId, candidateModel, apiKey, bodyJson, onChunk, parentSignal });
+    if (res.ok) {
+      lastWorkingModelCache.set(apiKey, candidateModel);
+      return res.text;
+    }
+    lastError = res.error;
+    console.warn(`[AI-Main #${requestId}] Direct failed on ${candidateModel}: ${res.error.message}`);
+  }
+
+  throw lastError || new Error('Gemini returned no content from any model.');
+}
+
+ipcMain.on('ai-stream-cancel', (_event, requestId) => {
+  const ctrl = activeStreamControllers.get(requestId);
+  if (ctrl) {
+    ctrl.abort();
+    activeStreamControllers.delete(requestId);
+  }
+});
+
+ipcMain.on('ai-stream-start', async (event, req) => {
+  const { requestId, provider, model, apiKey, ollamaUrl, ollamaModel, systemPrompt, question } = req || {};
+  const parentCtrl = new AbortController();
+  if (requestId) activeStreamControllers.set(requestId, parentCtrl);
+  const send = (channel, payload) => {
+    if (event.sender && !event.sender.isDestroyed()) {
+      event.sender.send(channel, { requestId, ...payload });
+    }
+  };
+
+  try {
+    if (provider !== 'ollama' && !apiKey) {
+      throw new Error('Please set your AI API Key in Settings (⚙️), or switch provider to Local Ollama.');
+    }
+
+    let finalText = '';
+    const onChunk = (delta, accumulated) => send('ai-stream-chunk', { delta, accumulated });
+
+    if (provider === 'gemini' || (provider && provider.startsWith('gemini-'))) {
+      finalText = await fetchGeminiWithFallback({
+        requestId,
+        model: model || provider,
+        apiKey,
+        fullPrompt: `${systemPrompt}\n\nINTERVIEWER QUESTION OR QUERY:\n${question}`,
+        onChunk,
+        parentSignal: parentCtrl.signal
+      });
+    } else if (provider === 'openai') {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 30000);
+      const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({
+          model: 'gpt-4o',
+          stream: true,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: question }
+          ],
+          temperature: 0.3
+        }),
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (!resp.ok) throw new Error(`OpenAI error (${resp.status}): ${await resp.text()}`);
+      await readLineBufferedStream(resp.body, (rawLine) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data: ') || line === 'data: [DONE]') return;
+        try {
+          const data = JSON.parse(line.slice(6));
+          const delta = data.choices?.[0]?.delta?.content;
+          if (delta) {
+            finalText += delta;
+            onChunk(delta, finalText);
+          }
+        } catch (e) { }
+      });
+    } else if (provider === 'claude') {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 30000);
+      const resp = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({
+          model: 'claude-3-5-sonnet-20241022',
+          max_tokens: 2048,
+          stream: true,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: question }]
+        }),
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (!resp.ok) throw new Error(`Claude error (${resp.status}): ${await resp.text()}`);
+      await readLineBufferedStream(resp.body, (rawLine) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data: ')) return;
+        try {
+          const data = JSON.parse(line.slice(6));
+          if (data.type === 'content_block_delta' && data.delta?.text) {
+            finalText += data.delta.text;
+            onChunk(data.delta.text, finalText);
+          }
+        } catch (e) { }
+      });
+    } else if (provider === 'ollama') {
+      const base = (ollamaUrl || 'http://localhost:11434').replace(/\/+$/, '');
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 45000);
+      const resp = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: ollamaModel || 'llama3.2',
+          stream: true,
+          keep_alive: '30m',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: question }
+          ],
+          options: { temperature: 0.3 }
+        }),
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (!resp.ok) throw new Error(`Ollama error (${resp.status}): ${await resp.text()}`);
+      await readLineBufferedStream(resp.body, (rawLine) => {
+        const line = rawLine.trim();
+        if (!line) return;
+        try {
+          const data = JSON.parse(line);
+          const delta = data.message?.content;
+          if (delta) {
+            finalText += delta;
+            onChunk(delta, finalText);
+          }
+        } catch (e) { }
+      });
+    } else {
+      throw new Error(`Unsupported AI provider: "${provider}"`);
+    }
+
+    if (!finalText.trim()) {
+      throw new Error('AI returned an empty response. Check your API key or model.');
+    }
+    send('ai-stream-done', { text: finalText });
+  } catch (err) {
+    if (parentCtrl.signal.aborted) {
+      console.warn(`[AI-Main #${requestId}] Cancelled after renderer timeout.`);
+      return;
+    }
+    console.error(`[AI-Main #${requestId}] Error: ${err.message}`);
+    send('ai-stream-error', { message: err.name === 'AbortError' ? 'AI request timed out. Check network or switch to Ollama.' : err.message });
+  } finally {
+    if (requestId) activeStreamControllers.delete(requestId);
+  }
+});
+
+app.whenReady().then(() => {
+  startProfileSyncServer();
+  createStealthOverlay();
+});
+
+app.on('window-all-closed', () => {
+  stopLoopbackCapture();
+  globalShortcut.unregisterAll();
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('will-quit', () => {
+  if (syncServer) {
+    try { syncServer.close(); } catch (e) { }
+  }
+  stopLoopbackCapture();
+  globalShortcut.unregisterAll();
+});

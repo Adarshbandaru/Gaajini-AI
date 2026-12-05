@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gaajini AI — Interview Prep & Model Training Portal</title>
+  <style>
+    :root {
+      --bg: #06080e;
+      --panel: rgba(15, 20, 32, 0.88);
+      --border: rgba(255, 255, 255, 0.08);
+      --emerald: #10b981;
+      --emerald-dim: rgba(16, 185, 129, 0.14);
+      --cyan: #06b6d4;
+      --amber: #f59e0b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 15% 10%, rgba(16, 185, 129, 0.11), transparent 35%),
+                  radial-gradient(circle at 85% 20%, rgba(6, 182, 212, 0.1), transparent 35%),
+                  var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .container { max-width: 1120px; margin: 0 auto; padding: 28px 20px 64px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 16px; padding: 16px 20px; border-radius: 16px;
+      background: var(--panel); border: 1px solid var(--border);
+      backdrop-filter: blur(18px); margin-bottom: 24px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .dot { width: 12px; height: 12px; border-radius: 999px; background: var(--emerald); box-shadow: 0 0 14px var(--emerald); }
+    .brand h1 { margin: 0; font-size: 18px; letter-spacing: 0.04em; font-weight: 800; }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .status-pill {
+      font-size: 12px; padding: 6px 12px; border-radius: 999px;
+      border: 1px solid var(--border); background: rgba(0,0,0,0.35); color: var(--muted);
+    }
+    .status-pill.online { border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; background: var(--emerald-dim); }
+    button {
+      cursor: pointer; border-radius: 10px; border: 1px solid var(--border);
+      background: rgba(255,255,255,0.05); color: var(--text);
+      padding: 8px 14px; font-size: 12px; font-weight: 600; transition: 0.15s ease;
+    }
+    button:hover { background: rgba(255,255,255,0.1); }
+    button.primary {
+      background: linear-gradient(135deg, #059669, #10b981); border-color: rgba(16, 185, 129, 0.5); color: #fff;
+    }
+    button.primary:hover { filter: brightness(1.08); }
+    button.danger { color: #fda4af; border-color: rgba(244, 63, 94, 0.3); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+      padding: 20px; backdrop-filter: blur(18px);
+    }
+    .card h2 { margin: 0 0 6px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+    .card p.sub { margin: 0 0 16px; font-size: 12px; color: var(--muted); }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    label { display: block; font-size: 11px; color: var(--muted); margin: 10px 0 5px; font-weight: 600; }
+    input, select, textarea {
+      width: 100%; background: rgba(0, 0, 0, 0.45); color: var(--text);
+      border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px;
+      font-size: 13px; font-family: inherit; outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--emerald); }
+    textarea { resize: vertical; line-height: 1.5; }
+    .qa-section { margin-top: 20px; }
+    .qa-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+    .qa-item {
+      background: rgba(0,0,0,0.35); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px 14px;
+    }
+    .qa-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .qa-q { font-weight: 700; font-size: 13px; color: #e2e8f0; }
+    .badge {
+      font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: var(--emerald-dim); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35);
+      white-space: nowrap;
+    }
+    .badge.pending { background: rgba(245, 158, 11, 0.14); color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); }
+    .qa-a { font-size: 12px; color: #cbd5e1; white-space: pre-wrap; line-height: 1.45; }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; padding: 10px 16px; border-radius: 12px;
+      background: #064e3b; color: #ecfdf5; border: 1px solid rgba(16, 185, 129, 0.5);
+      font-size: 12px; font-weight: 600; display: none; z-index: 100;
+    }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="dot"></div>
+        <div>
+          <h1>GAAJINI PREP PORTAL</h1>
+          <span>Train your interview profile &amp; pre-bake &lt;5ms answers for the desktop overlay</span>
+        </div>
+      </div>
+      <div class="actions">
+        <span id="appStatus" class="status-pill">Checking Desktop App...</span>
+        <button class="primary" onclick="syncToDesktop()">⚡ Sync to Gaajini App</button>
+        <button onclick="copySyncCode()">📋 Copy Sync Code</button>
+        <button onclick="exportProfileJson()">⬇ Export JSON</button>
+        <label style="margin:0; cursor:pointer;">
+          <input type="file" id="importJsonFile" accept=".json" style="display:none" onchange="importProfileJson(event)" />
+          <span style="display:inline-block; padding:8px 12px; border-radius:10px; border:1px solid var(--border); background:rgba(255,255,255,0.05); font-size:12px; font-weight:600;">📂 Import JSON</span>
+        </label>
+      </div>
+    </header>
+
+    <div class="grid">
+      <!-- Candidate Identity & Resume -->
+      <div class="card">
+        <h2>1. Your Identity &amp; Full Resume</h2>
+        <p class="sub">Everything here teaches the model who you are so answers speak in your exact voice.</p>
+        <div class="row2">
+          <div>
+            <label>Your Full Name</label>
+            <input id="candidateName" placeholder="e.g. Adarsh" />
+          </div>
+          <div>
+            <label>Target Role</label>
+            <input id="candidateRole" placeholder="e.g. Senior Backend Engineer" />
+          </div>
+        </div>
+        <div class="row2">
+          <div>
+            <label>Years of Experience</label>
+            <input id="candidateExperience" placeholder="e.g. 5 years" />
+          </div>
+          <div>
+            <label>Core Tech Stack</label>
+            <input id="techStack" placeholder="e.g. Node.js, TypeScript, Go, AWS, Redis" />
+          </div>
+        </div>
+        <div class="toolbar" style="justify-content: space-between;">
+          <label style="margin:0;">Complete Resume / Projects / Metrics</label>
+          <label style="margin:0; cursor:pointer; color:#6ee7b7; font-size:11px;">
+            <input type="file" accept=".txt,.md" style="display:none" onchange="loadResumeFile(event)" />
+            + Upload .txt / .md Resume
+          </label>
+        </div>
+        <textarea id="resume" rows="8" placeholder="Paste your full resume, achievements, quantified impact, and project stories..."></textarea>
+      </div>
+
+      <!-- Interview Type & Target JD -->
+      <div class="card">
+        <h2>2. Interview Type &amp; Target Job</h2>
+        <p class="sub">Sets the answering style (STAR, Coding, System Design) and company evaluation framework.</p>
+        <div class="row2">
+          <div>
+            <label>Interview Type</label>
+            <select id="mode">
+              <option value="mixed">All Mix / Adaptive (Auto-Detect Anything)</option>
+              <option value="interview">Behavioral / Technical (STAR)</option>
+              <option value="coding">Live Coding / DSA</option>
+              <option value="system_design">System Design / Architecture</option>
+              <option value="mock_interview">Mock Interview Practice</option>
+            </select>
+          </div>
+          <div>
+            <label>Company Culture Preset</label>
+            <select id="companyPreset">
+              <option value="general">Standard Senior</option>
+              <option value="amazon">Amazon (Leadership Principles)</option>
+              <option value="google">Google (Scale &amp; Big-O)</option>
+              <option value="stripe">Stripe (APIs &amp; Reliability)</option>
+              <option value="meta">Meta (Product &amp; Velocity)</option>
+            </select>
+          </div>
+        </div>
+        <label>Target Job Description (JD)</label>
+        <textarea id="jobDescription" rows="11" placeholder="Paste the job description, required skills, and responsibilities here..."></textarea>
+      </div>
+    </div>
+
+    <!-- Custom Question Bank & Pre-Generation -->
+    <div class="card qa-section">
+      <h2>3. Interview Question Bank &amp; &lt;5ms Pre-Training</h2>
+      <p class="sub">
+        Add likely interview questions below. Entries with an answer are matched locally in <strong>&lt;5 ms</strong> with zero API wait.
+        Entries without an answer can be pre-generated right now before your interview starts.
+      </p>
+
+      <div class="grid">
+        <div>
+          <label>Add Single Interview Question</label>
+          <input id="newQuestion" placeholder="e.g. Tell me about yourself / Why do you want to join?" />
+          <label>Preferred Answer (Optional — leave blank to Pre-Generate with AI)</label>
+          <textarea id="newAnswer" rows="3" placeholder="Write your ideal bullet points or leave blank to auto-generate..."></textarea>
+          <div class="toolbar">
+            <button class="primary" onclick="addSingleQA()">+ Add to Question Bank</button>
+          </div>
+        </div>
+
+        <div>
+          <label>Bulk Paste Interview Questions (one question per line)</label>
+          <textarea id="bulkQuestions" rows="5" placeholder="Tell me about a time you resolved a production outage.&#10;How do you design a rate limiter?&#10;What is your biggest weakness?"></textarea>
+          <div class="toolbar">
+            <button onclick="addBulkQuestions()">+ Add All Lines</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pre-Generate Controls -->
+      <div style="margin-top:18px; padding:14px; border-radius:12px; background:rgba(0,0,0,0.35); border:1px solid var(--border);">
+        <div class="row2" style="align-items:end;">
+          <div class="row2">
+            <div>
+              <label style="margin-top:0;">Pre-Generator Engine</label>
+              <select id="preGenProvider" onchange="togglePreGenFields()">
+                <option value="ollama">Local Ollama (Unlimited · Free)</option>
+                <option value="gemini">Gemini 3.8 Flash (API Key)</option>
+              </select>
+            </div>
+            <div id="ollamaModelWrap">
+              <label style="margin-top:0;">Ollama Model</label>
+              <input id="preGenOllamaModel" value="llama3.2" placeholder="llama3.2" />
+            </div>
+            <div id="geminiKeyWrap" style="display:none;">
+              <label style="margin-top:0;">Gemini API Key</label>
+              <input id="preGenGeminiKey" type="password" placeholder="AIza..." />
+            </div>
+          </div>
+          <div class="toolbar" style="margin-top:0; justify-content:flex-end;">
+            <button class="primary" id="preGenBtn" onclick="preGenerateMissing()">⚡ Pre-Generate Missing Answers</button>
+            <button class="danger" onclick="clearAllQA()">Clear Bank</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="qaList" class="qa-list"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="./app.js"></script>
+</body>
+</html>

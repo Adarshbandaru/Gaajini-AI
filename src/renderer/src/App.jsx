@@ -2080,7 +2080,7 @@ export default function App() {
                   <div>
                     <div class="flex items-center justify-between mb-1">
                       <label class="block text-slate-400 font-medium">Candidate Resume Summary / Markdown</label>
-                      <label class="cursor-pointer text-[10px] text-slate-200 bg-white/[0.08] hover:bg-white/[0.14] px-2 py-0.5 rounded flex items-center gap-1 border border-white/[0.10]">
+                      <label class="text-[10px] text-slate-200 bg-white/[0.08] hover:bg-white/[0.14] px-2 py-0.5 rounded flex items-center gap-1 border border-white/[0.10]">
                         <Upload size={10} />
                         Upload .txt / .md
                         <input type="file" accept=".txt,.md" class="hidden" onChange={handleUploadResumeFile} />

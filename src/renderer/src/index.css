@@ -4,6 +4,19 @@
 
 * {
   box-sizing: border-box;
+  cursor: default !important;
+}
+
+*::before,
+*::after,
+button,
+a,
+label,
+select,
+input,
+textarea,
+[role="button"] {
+  cursor: default !important;
 }
 
 body {

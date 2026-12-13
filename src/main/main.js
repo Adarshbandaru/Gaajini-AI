@@ -268,10 +268,14 @@ function setupHotkeys() {
     }
   });
 
-  // Hands-free Ask Now Hotkey (works even in Click-Through mode): Ctrl+Shift+Space
+  // Hands-free Ask Now & Copy Answer Hotkeys (work even in Click-Through mode)
   globalShortcut.register('CommandOrControl+Shift+Space', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.webContents.send('shortcut-action', 'ask-now');
+  });
+  globalShortcut.register('CommandOrControl+Shift+C', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('shortcut-action', 'copy-answer');
   });
 
   // Multi-Monitor Camera-Center Switch (Ctrl+Shift+Left / Ctrl+Shift+Right)
@@ -578,19 +582,49 @@ function getLocalBuildMeta() {
   };
 }
 
-async function fetchGitHubJson(url) {
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function parseGitHubCommitAtom(xml) {
+  const entries = [];
+  const entryRegex = /<entry>([\s\S]*?)<\/entry>/g;
+  let match;
+  while ((match = entryRegex.exec(xml)) !== null) {
+    const block = match[1];
+    const shaMatch = block.match(/Grit::Commit\/([0-9a-f]{40})/i);
+    const linkMatch = block.match(/<link[^>]+href="([^"]+)"/i);
+    const titleMatch = block.match(/<title>([\s\S]*?)<\/title>/i);
+    const updatedMatch = block.match(/<updated>([^<]+)<\/updated>/i);
+    const preMatch = block.match(/&lt;pre[^&]*&gt;([\s\S]*?)&lt;\/pre&gt;/i);
+    if (shaMatch) {
+      const rawTitle = preMatch ? decodeXmlEntities(preMatch[1]) : titleMatch ? titleMatch[1] : '';
+      entries.push({
+        sha: shaMatch[1],
+        url: linkMatch ? linkMatch[1] : GITHUB_COMMITS_URL,
+        updated: updatedMatch ? updatedMatch[1].trim() : null,
+        message: decodeXmlEntities(rawTitle).replace(/\s+/g, ' ').trim().split('\n')[0]
+      });
+    }
+  }
+  return entries;
+}
+
+async function fetchTextWithTimeout(url, headers = {}) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 6000);
+  const timer = setTimeout(() => ctrl.abort(), 7000);
   try {
     const resp = await fetch(url, {
-      headers: {
-        'User-Agent': 'Gaajini-AI-Updater',
-        Accept: 'application/vnd.github+json'
-      },
+      headers: { 'User-Agent': 'Gaajini-AI-Updater', ...headers },
       signal: ctrl.signal
     });
     if (!resp.ok) return { ok: false, status: resp.status };
-    return { ok: true, data: await resp.json() };
+    return { ok: true, text: await resp.text() };
   } catch (e) {
     return { ok: false, status: 0, error: e.message };
   } finally {
@@ -600,68 +634,62 @@ async function fetchGitHubJson(url) {
 
 async function checkForGitHubUpdates() {
   const local = getLocalBuildMeta();
-  const commitRes = await fetchGitHubJson(
-    `https://api.github.com/repos/${GITHUB_REPO}/commits/${GITHUB_BRANCH}`
+  const feedRes = await fetchTextWithTimeout(
+    `https://github.com/${GITHUB_REPO}/commits/${GITHUB_BRANCH}.atom`,
+    { Accept: 'application/atom+xml,application/xml,text/xml' }
   );
 
-  if (!commitRes.ok || !commitRes.data?.sha) {
+  const entries = feedRes.ok ? parseGitHubCommitAtom(feedRes.text) : [];
+  if (entries.length === 0) {
     const fallback = {
       ok: false,
       hasUpdate: false,
       local,
-      error: commitRes.status === 404 ? 'No commits pushed to main yet' : (commitRes.error || `GitHub HTTP ${commitRes.status}`),
+      error: feedRes.status === 404 ? 'No commits pushed to main yet' : (feedRes.error || `GitHub HTTP ${feedRes.status}`),
       checkedAt: new Date().toISOString()
     };
     latestUpdateStatus = fallback;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-status', fallback);
+    }
     return fallback;
   }
 
-  const remoteCommit = commitRes.data;
-  const remoteSha = remoteCommit.sha;
+  const latest = entries[0];
+  const remoteSha = latest.sha;
   const shortSha = remoteSha.slice(0, 7);
-  const remoteDate = remoteCommit.commit?.committer?.date || remoteCommit.commit?.author?.date || null;
-  const commitMessage = String(remoteCommit.commit?.message || '').split('\n')[0].trim();
-  const commitUrl = remoteCommit.html_url || GITHUB_COMMITS_URL;
+  const remoteDate = latest.updated;
+  const commitMessage = latest.message || 'New commit on main';
+  const commitUrl = latest.url || GITHUB_COMMITS_URL;
 
   let aheadBy = 0;
   let hasUpdate = false;
 
-  if (local.commitSha && local.commitSha !== remoteSha) {
-    const compareRes = await fetchGitHubJson(
-      `https://api.github.com/repos/${GITHUB_REPO}/compare/${local.commitSha}...${GITHUB_BRANCH}`
-    );
-    if (compareRes.ok && compareRes.data) {
-      if (compareRes.data.status === 'ahead' && compareRes.data.ahead_by > 0) {
-        hasUpdate = true;
-        aheadBy = compareRes.data.ahead_by;
-      } else if (compareRes.data.status === 'diverged') {
-        const remoteMs = remoteDate ? Date.parse(remoteDate) : 0;
-        const localMs = local.committedAt ? Date.parse(local.committedAt) : 0;
-        hasUpdate = remoteMs > localMs;
-        aheadBy = compareRes.data.ahead_by || 1;
-      }
-    } else if (remoteDate && local.committedAt) {
-      hasUpdate = Date.parse(remoteDate) > Date.parse(local.committedAt);
-      if (hasUpdate) aheadBy = 1;
-    } else {
+  if (local.commitSha) {
+    const idx = entries.findIndex((e) => e.sha === local.commitSha);
+    if (idx === 0) {
+      hasUpdate = false;
+    } else if (idx > 0) {
       hasUpdate = true;
-      aheadBy = 1;
+      aheadBy = idx;
+    } else if (remoteDate && local.committedAt) {
+      hasUpdate = Date.parse(remoteDate) > Date.parse(local.committedAt) + 2000;
+      if (hasUpdate) aheadBy = entries.length;
     }
-  } else if (!local.commitSha && remoteDate && local.committedAt) {
-    hasUpdate = Date.parse(remoteDate) > Date.parse(local.committedAt);
+  } else if (remoteDate && local.committedAt) {
+    hasUpdate = Date.parse(remoteDate) > Date.parse(local.committedAt) + 2000;
     if (hasUpdate) aheadBy = 1;
   }
 
-  // Check if a GitHub Release has a ready-to-download .exe asset
+  // Also check Releases Atom feed (unthrottled) to link directly to latest Release if published
   let downloadUrl = GITHUB_RELEASES_URL;
   let releaseTag = null;
-  const relRes = await fetchGitHubJson(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`);
-  if (relRes.ok && relRes.data) {
-    releaseTag = relRes.data.tag_name || null;
-    const exeAsset = Array.isArray(relRes.data.assets)
-      ? relRes.data.assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'))
-      : null;
-    downloadUrl = exeAsset?.browser_download_url || relRes.data.html_url || GITHUB_RELEASES_URL;
+  const relFeed = await fetchTextWithTimeout(`https://github.com/${GITHUB_REPO}/releases.atom`);
+  if (relFeed.ok && /<entry>/i.test(relFeed.text)) {
+    const relLink = relFeed.text.match(/<entry>[\s\S]*?<link[^>]+href="([^"]+)"/i);
+    const relTitle = relFeed.text.match(/<entry>[\s\S]*?<title>([\s\S]*?)<\/title>/i);
+    releaseTag = relTitle ? decodeXmlEntities(relTitle[1]).trim() : 'latest';
+    downloadUrl = relLink ? relLink[1] : `${GITHUB_RELEASES_URL}/latest`;
   }
 
   const status = {
@@ -693,9 +721,9 @@ ipcMain.handle('open-update-url', (_event, url) => {
   const safeFallback = GITHUB_COMMITS_URL;
   const target =
     typeof url === 'string' &&
-    (url.startsWith(`https://github.com/${GITHUB_REPO}`) ||
-      url.startsWith(`https://objects.githubusercontent.com/`) ||
-      url.startsWith(`https://release-assets.githubusercontent.com/`))
+      (url.startsWith(`https://github.com/${GITHUB_REPO}`) ||
+        url.startsWith(`https://objects.githubusercontent.com/`) ||
+        url.startsWith(`https://release-assets.githubusercontent.com/`))
       ? url
       : safeFallback;
   shell.openExternal(target);
@@ -1000,9 +1028,9 @@ ipcMain.on('ai-stream-start', async (event, req) => {
       const timer = setTimeout(() => ctrl.abort(), 30000);
       const userContent = imageDataUrl
         ? [
-            { type: 'text', text: question },
-            { type: 'image_url', image_url: { url: imageDataUrl } }
-          ]
+          { type: 'text', text: question },
+          { type: 'image_url', image_url: { url: imageDataUrl } }
+        ]
         : question;
       const resp = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
@@ -1038,9 +1066,9 @@ ipcMain.on('ai-stream-start', async (event, req) => {
       const parsedImg = parseImageDataUrl(imageDataUrl);
       const claudeContent = parsedImg
         ? [
-            { type: 'image', source: { type: 'base64', media_type: parsedImg.mimeType, data: parsedImg.base64 } },
-            { type: 'text', text: question }
-          ]
+          { type: 'image', source: { type: 'base64', media_type: parsedImg.mimeType, data: parsedImg.base64 } },
+          { type: 'text', text: question }
+        ]
         : question;
       const resp = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',

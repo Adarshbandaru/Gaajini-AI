@@ -25,9 +25,11 @@ import {
   Terminal,
   MoveHorizontal,
   Upload,
-  ArrowUpCircle
+  ArrowUpCircle,
+  History
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { DeepgramStreamService } from '../../services/deepgram';
@@ -124,6 +126,9 @@ export default function App() {
   const [answer, setAnswer] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedCodeBlock, setCopiedCodeBlock] = useState('');
+  const [isAudioSignalLive, setIsAudioSignalLive] = useState(false);
+  const [showHistoryPanel, setShowHistoryPanel] = useState(false);
   const [sessionHistory, setSessionHistory] = useState([]);
 
   // Timer
@@ -144,8 +149,11 @@ export default function App() {
   const lastFlushedInterimRef = useRef('');
   const shouldReplaceTranscriptRef = useRef(false);
   const silenceTimerRef = useRef(null);
+  const audioSignalTimerRef = useRef(null);
   const lastLoopbackActiveRef = useRef(0);
   const handleAskAIRef = useRef(null);
+  const answerRef = useRef(answer);
+  answerRef.current = answer;
   const sessionHistoryRef = useRef(sessionHistory);
   sessionHistoryRef.current = sessionHistory;
   const transcriptRef = useRef(transcript);
@@ -270,10 +278,16 @@ export default function App() {
       const unsub = window.gaajini.onLoopbackAudioChunk((pcmChunk) => {
         if (deepgramRef.current && loopbackEnabled && pcmChunk) {
           lastLoopbackActiveRef.current = Date.now();
+          setIsAudioSignalLive(true);
+          clearTimeout(audioSignalTimerRef.current);
+          audioSignalTimerRef.current = setTimeout(() => setIsAudioSignalLive(false), 1200);
           deepgramRef.current.sendAudio(pcmChunk);
         }
       });
-      return unsub;
+      return () => {
+        clearTimeout(audioSignalTimerRef.current);
+        unsub();
+      };
     }
   }, [loopbackEnabled]);
 
@@ -469,6 +483,10 @@ export default function App() {
             utteranceBufferRef.current = '';
             clearTimeout(silenceTimerRef.current);
             if (q) handleAskAIRef.current(q, { skipCache: false });
+          } else if (action === 'copy-answer' && answerRef.current) {
+            navigator.clipboard.writeText(answerRef.current);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
           }
         });
       }
@@ -931,7 +949,8 @@ export default function App() {
       }
       const innerH = answerInnerRef.current ? answerInnerRef.current.scrollHeight : 120;
       const updateBarH = updateInfo?.hasUpdate && !updateDismissed ? 38 : 0;
-      const mainChrome = (showStylePanel ? 364 : 318) + updateBarH;
+      const historyH = showHistoryPanel ? 120 : 0;
+      const mainChrome = (showStylePanel ? 364 : 318) + updateBarH + historyH;
       window.gaajini.resizeWindowBounds({
         width: desiredWidth,
         height: Math.max(400, mainChrome + innerH)
@@ -948,7 +967,7 @@ export default function App() {
       cancelAnimationFrame(rafId);
       if (observer) observer.disconnect();
     };
-  }, [answer, isGenerating, isCompact, isWide, isAutoScrolling, showSettings, showStylePanel, updateInfo, updateDismissed, activeTab, fontSize, mode]);
+  }, [answer, isGenerating, isCompact, isWide, isAutoScrolling, showSettings, showStylePanel, showHistoryPanel, updateInfo, updateDismissed, activeTab, fontSize, mode]);
 
   return (
     <div
@@ -1140,8 +1159,11 @@ export default function App() {
                       LIVE AUDIO FEED
                     </div>
                     {loopbackEnabled && (
-                      <span class="text-[9px] font-mono text-slate-300 bg-white/[0.06] px-1.5 py-0.2 rounded border border-white/[0.10]">
-                        WASAPI INTERVIEWER
+                      <span class="flex items-center gap-1 text-[9px] font-mono text-slate-300 bg-white/[0.06] px-1.5 py-0.2 rounded border border-white/[0.10]">
+                        {isListening && (
+                          <span class={`w-1.5 h-1.5 rounded-full ${isAudioSignalLive ? 'bg-slate-100 animate-pulse' : 'bg-slate-500'}`}></span>
+                        )}
+                        {isAudioSignalLive ? 'SIGNAL LIVE' : 'WASAPI INTERVIEWER'}
                       </span>
                     )}
                     <button
@@ -1290,6 +1312,20 @@ export default function App() {
 
                     {sessionHistory.length > 0 && (
                       <button
+                        onClick={() => setShowHistoryPanel((v) => !v)}
+                        class={`flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full border transition ${
+                          showHistoryPanel
+                            ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold'
+                            : 'bg-white/[0.03] hover:bg-white/[0.08] border-white/[0.08] hover:text-white'
+                        }`}
+                        aria-label="Toggle Q&A history"
+                      >
+                        <History size={10} /> {sessionHistory.length}
+                      </button>
+                    )}
+
+                    {sessionHistory.length > 0 && (
+                      <button
                         onClick={exportSession}
                         class="flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] hover:text-white transition"
                         aria-label="Export session"
@@ -1364,6 +1400,29 @@ export default function App() {
                   </div>
                 )}
 
+                {/* Inline Q&A Turn History Drawer */}
+                {showHistoryPanel && sessionHistory.length > 0 && (
+                  <div class="mb-2 p-2 rounded-lg bg-black/50 border border-white/[0.08] max-h-36 overflow-y-auto space-y-1 text-[11px] shrink-0">
+                    <div class="text-[10px] text-slate-400 font-semibold uppercase tracking-wide px-1">
+                      Session Q&amp;A Turns (click to view)
+                    </div>
+                    {[...sessionHistory].reverse().map((item, revIdx) => (
+                      <button
+                        key={`${item.timestamp}-${revIdx}`}
+                        onClick={() => {
+                          setAnswer(item.answer);
+                          rootQuestionRef.current = item.question;
+                          setShowHistoryPanel(false);
+                        }}
+                        class="w-full text-left px-2 py-1 rounded bg-white/[0.03] hover:bg-white/[0.09] border border-white/[0.05] transition flex items-center justify-between gap-2"
+                      >
+                        <span class="truncate text-slate-200">{item.question}</span>
+                        <span class="text-[9px] font-mono text-slate-500 shrink-0">{item.timestamp}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {/* Content Stream */}
                 <div
                   ref={answerContainerRef}
@@ -1380,15 +1439,45 @@ export default function App() {
                     {answer ? (
                       <>
                         <ReactMarkdown
+                          remarkPlugins={[remarkGfm]}
                           components={{
+                            table({ children }) {
+                              return (
+                                <div class="overflow-x-auto my-2 rounded-lg border border-white/[0.12]">
+                                  <table class="w-full text-left border-collapse text-[12px]">{children}</table>
+                                </div>
+                              );
+                            },
+                            thead({ children }) {
+                              return <thead class="bg-white/[0.07] text-slate-200">{children}</thead>;
+                            },
+                            th({ children }) {
+                              return <th class="px-2.5 py-1.5 font-semibold border-b border-white/[0.10]">{children}</th>;
+                            },
+                            td({ children }) {
+                              return <td class="px-2.5 py-1.5 border-t border-white/[0.06] text-slate-200 align-top">{children}</td>;
+                            },
                             code({ node, inline, className, children, ...props }) {
                               const match = /language-(\w+)/.exec(className || '');
+                              const rawCode = String(children).replace(/\n$/, '');
+                              const isBlockCopied = copiedCodeBlock === rawCode;
                               return !inline && match ? (
                                 <div class="rounded-lg overflow-hidden border border-white/[0.10] my-2">
                                   <div class="bg-black/60 px-3 py-1.5 flex items-center justify-between border-b border-white/[0.08]">
                                     <span class="text-[10px] font-mono text-slate-300 uppercase">
                                       {match[1]}
                                     </span>
+                                    <button
+                                      onClick={() => {
+                                        navigator.clipboard.writeText(rawCode);
+                                        setCopiedCodeBlock(rawCode);
+                                        setTimeout(() => setCopiedCodeBlock(''), 1500);
+                                      }}
+                                      class="flex items-center gap-1 text-[10px] text-slate-300 hover:text-white bg-white/[0.06] hover:bg-white/[0.14] px-2 py-0.5 rounded transition"
+                                    >
+                                      {isBlockCopied ? <Check size={10} /> : <Copy size={10} />}
+                                      {isBlockCopied ? 'Copied' : 'Copy Code'}
+                                    </button>
                                   </div>
                                   <SyntaxHighlighter
                                     style={vscDarkPlus}
@@ -1397,7 +1486,7 @@ export default function App() {
                                     className="!bg-[#0c0e13] !p-3 !m-0 !text-[12px]"
                                     {...props}
                                   >
-                                    {String(children).replace(/\n$/, '')}
+                                    {rawCode}
                                   </SyntaxHighlighter>
                                 </div>
                               ) : (
@@ -1475,17 +1564,72 @@ export default function App() {
                             >
                               + Example
                             </button>
+                            <button
+                              onClick={() =>
+                                handleAskAI(
+                                  rootQuestionRef.current
+                                    ? `What are the 2 likeliest interviewer follow-up questions for "${rootQuestionRef.current}" and a 1-sentence simple answer for each?`
+                                    : 'What are the 2 likeliest follow-up questions for that and simple 1-sentence answers?',
+                                  {
+                                    skipCache: true,
+                                    keepRootQuestion: true,
+                                    styleOverrides: { responseFormat: 'bullets', responseTone: 'simple' }
+                                  }
+                                )
+                              }
+                              class="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.04] hover:bg-white/[0.10] text-slate-300 border border-white/[0.08] transition"
+                            >
+                              Follow-Ups
+                            </button>
                           </div>
                         )}
                       </>
+                    ) : !deepgramKey || (aiProvider !== 'ollama' && !aiKey) ? (
+                      <div class="p-3 rounded-xl bg-black/35 border border-white/[0.08] space-y-2 text-xs">
+                        <div class="flex items-center justify-between">
+                          <span class="font-bold text-slate-100">Quick First-Time Setup</span>
+                          <span class="text-[10px] text-slate-400">Saved permanently on this PC</span>
+                        </div>
+                        <div class="space-y-1.5 text-[11px] text-slate-300">
+                          <div class="flex items-center justify-between px-2 py-1 rounded bg-white/[0.03]">
+                            <span>1. Deepgram STT Key (live speech)</span>
+                            <span class={deepgramKey ? 'text-slate-200 font-semibold' : 'text-amber-300'}>{deepgramKey ? 'Ready' : 'Needed'}</span>
+                          </div>
+                          <div class="flex items-center justify-between px-2 py-1 rounded bg-white/[0.03]">
+                            <span>2. AI Key ({aiProvider === 'ollama' ? 'Local Ollama' : aiProvider.toUpperCase()})</span>
+                            <span class={aiProvider === 'ollama' || aiKey ? 'text-slate-200 font-semibold' : 'text-amber-300'}>{aiProvider === 'ollama' || aiKey ? 'Ready' : 'Needed'}</span>
+                          </div>
+                          <div class="flex items-center justify-between px-2 py-1 rounded bg-white/[0.03]">
+                            <span>3. Stealth Protection (ToolWindow + ExcludeCapture)</span>
+                            <span class="text-slate-200 font-semibold">Active</span>
+                          </div>
+                        </div>
+                        <div class="flex items-center gap-2 pt-1">
+                          <button
+                            onClick={() => {
+                              setSettingsTab('ai');
+                              setShowSettings(true);
+                            }}
+                            class="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-white text-slate-900 text-[11px] font-bold transition"
+                          >
+                            Configure Keys
+                          </button>
+                          <button
+                            onClick={() => window.gaajini?.openWebPortal?.()}
+                            class="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 text-[11px] font-medium border border-white/[0.08] transition"
+                          >
+                            Open Prep Portal
+                          </button>
+                        </div>
+                      </div>
                     ) : (
                       <div class="flex flex-col items-center justify-center text-center text-slate-400 text-xs gap-2 py-4">
                         <div class="w-9 h-9 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-slate-300">
                           <Terminal size={16} />
                         </div>
                         <div class="space-y-0.5">
-                          <span class="font-medium text-slate-200">Ready & Centered Under Camera</span>
-                          <p class="text-[11px] text-slate-400 max-w-[340px]">
+                          <span class="font-medium text-slate-200">Ready &amp; Centered Under Camera</span>
+                          <p class="text-[11px] text-slate-400 max-w-[360px]">
                             Press Start below to capture interviewer speech cleanly without recording your own voice. Press <b class="text-slate-200">Ctrl+Shift+S</b> for screen coding solve.
                           </p>
                         </div>
@@ -1938,6 +2082,7 @@ export default function App() {
                 <div><b class="text-slate-200 font-mono">Ctrl + Shift + T:</b> Toggle Wide (820px) vs Standard (660px) width</div>
                 <div><b class="text-slate-200 font-mono">Ctrl + Shift + M:</b> Toggle Click-Through mode</div>
                 <div><b class="text-slate-200 font-mono">Ctrl + Shift + Space:</b> Trigger Ask Now hands-free</div>
+                <div><b class="text-slate-200 font-mono">Ctrl + Shift + C:</b> Copy current response hands-free</div>
                 <div><b class="text-slate-200 font-mono">Ctrl + Shift + S:</b> Silent Screen Problem Grab &amp; Solve</div>
                 <div><b class="text-slate-200 font-mono">Ctrl + Shift + Left/Right:</b> Move centered under next monitor</div>
                 <div><b class="text-slate-200 font-mono">Ctrl + Shift + Down/Up:</b> Adjust Opacity</div>

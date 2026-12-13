@@ -34,15 +34,15 @@ export class AIService {
       this.responseLength === 'concise'
         ? 'LENGTH = CONCISE (~30–60 words): ultra-short, instant to scan in 3 seconds. Keep simple definitions to 2–3 crisp sentences/bullets max.'
         : this.responseLength === 'detailed'
-        ? 'LENGTH = DETAILED (~110–170 words): thorough coverage with concrete examples and tradeoffs while staying speakable (~50–70s aloud).'
-        : 'LENGTH = BALANCED (~55–110 words): keep simple definitions/differences short (35–65 words), and deeper questions around 75–115 words.';
+          ? 'LENGTH = DETAILED (~110–170 words): thorough coverage with concrete examples and tradeoffs while staying speakable (~50–70s aloud).'
+          : 'LENGTH = BALANCED (~55–110 words): keep simple definitions/differences short (35–65 words), and deeper questions around 75–115 words.';
 
     const formatGuide =
       this.responseFormat === 'bullets'
         ? 'FORMAT = BULLETS ONLY: reply with scannable "- point" bullets (one crisp idea per bullet, e.g. "- Primary key = unique ID, cannot be NULL, 1 per table"). Avoid prose walls.'
         : this.responseFormat === 'paragraph'
-        ? 'FORMAT = PARAGRAPH: reply in 1–2 short, smooth first-person spoken paragraphs ready to read aloud.'
-        : 'FORMAT = BALANCED: lead with 1 short direct sentence summarizing the core answer, followed by 2–4 crisp "- bullet" takeaways.';
+          ? 'FORMAT = PARAGRAPH: reply in 1–2 short, smooth first-person spoken paragraphs ready to read aloud.'
+          : 'FORMAT = BALANCED: lead with 1 short direct sentence summarizing the core answer, followed by 2–4 crisp "- bullet" takeaways.';
 
     const toneGuide =
       this.responseTone === 'formal'
@@ -121,9 +121,9 @@ COMPANY CULTURE TARGET: META
     const fewShotSection =
       topExamples.length > 0
         ? `\nCANDIDATE TRAINED Q&A EXAMPLES (match this voice, facts, and conciseness):\n` +
-          topExamples
-            .map((ex, i) => `Q${i + 1}: ${ex.question}\nA${i + 1}: ${ex.answer}`)
-            .join('\n\n')
+        topExamples
+          .map((ex, i) => `Q${i + 1}: ${ex.question}\nA${i + 1}: ${ex.answer}`)
+          .join('\n\n')
         : '';
 
     const profileSummary = [
@@ -139,13 +139,13 @@ COMPANY CULTURE TARGET: META
     const historySection =
       recentTurns.length > 0
         ? `\nRECENT INTERVIEW CONVERSATION (reference this if the new question is a follow-up using "that", "it", "why did/didn't you...", "optimize it", etc.; ignore if it's a brand-new unrelated topic):\n` +
-          recentTurns
-            .map((t, i) => {
-              const q = String(t.question || '').slice(0, 220);
-              const a = String(t.answer || '').replace(/\s+/g, ' ').slice(0, 420);
-              return `Turn ${i + 1}:\n- Interviewer: ${q}\n- Your previous answer: ${a}`;
-            })
-            .join('\n')
+        recentTurns
+          .map((t, i) => {
+            const q = String(t.question || '').slice(0, 220);
+            const a = String(t.answer || '').replace(/\s+/g, ' ').slice(0, 420);
+            return `Turn ${i + 1}:\n- Interviewer: ${q}\n- Your previous answer: ${a}`;
+          })
+          .join('\n')
         : '';
 
     return `
@@ -188,7 +188,7 @@ CRITICAL HUMAN VOICE RULES (MUST FOLLOW):
           keep_alive: '30m'
         })
       });
-    } catch (e) {}
+    } catch (e) { }
   }
 
   async streamAnswer(question, onChunk, onDone, onError, options = {}) {
@@ -201,9 +201,9 @@ CRITICAL HUMAN VOICE RULES (MUST FOLLOW):
     if (typeof window !== 'undefined' && window.gaajini?.startAIStream) {
       return new Promise((resolve) => {
         const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        let unsubChunk = () => {};
-        let unsubDone = () => {};
-        let unsubErr = () => {};
+        let unsubChunk = () => { };
+        let unsubDone = () => { };
+        let unsubErr = () => { };
         let settled = false;
 
         const cleanup = () => {
@@ -321,7 +321,7 @@ CRITICAL HUMAN VOICE RULES (MUST FOLLOW):
             onChunk(part.text, accumulatedText);
           }
         }
-      } catch (e) {}
+      } catch (e) { }
     };
 
     while (true) {
@@ -379,7 +379,7 @@ CRITICAL HUMAN VOICE RULES (MUST FOLLOW):
           accumulatedText += delta;
           onChunk(delta, accumulatedText);
         }
-      } catch (e) {}
+      } catch (e) { }
     };
 
     while (true) {
@@ -439,7 +439,7 @@ CRITICAL HUMAN VOICE RULES (MUST FOLLOW):
             onChunk(delta, accumulatedText);
           }
         }
-      } catch (e) {}
+      } catch (e) { }
     };
 
     while (true) {
@@ -505,7 +505,7 @@ CRITICAL HUMAN VOICE RULES (MUST FOLLOW):
             accumulatedText += delta;
             onChunk(delta, accumulatedText);
           }
-        } catch (e) {}
+        } catch (e) { }
       }
     }
 

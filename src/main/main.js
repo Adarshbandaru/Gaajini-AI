@@ -118,7 +118,7 @@ function createStealthOverlay() {
     skipTaskbar: true,
     hiddenInMissionControl: true,
     resizable: false,
-    focusable: true,
+    focusable: false,
     show: false,
     type: process.platform === 'win32' ? 'toolbar' : 'panel',
     webPreferences: {
@@ -145,9 +145,8 @@ function createStealthOverlay() {
 
   mainWindow.once('ready-to-show', () => {
     applyStealthWindowProtection(mainWindow);
-    mainWindow.show();
+    mainWindow.showInactive();
     applyStealthWindowProtection(mainWindow);
-    mainWindow.focus();
   });
 
   mainWindow.on('show', () => {
@@ -216,14 +215,13 @@ function setupHotkeys() {
     }
   });
 
-  // Panic Key: Instantly toggle show/hide (Ctrl+Shift+X or Cmd+Shift+X)
+  // Panic Key: Instantly toggle show/hide without stealing browser focus (Ctrl+Shift+X)
   globalShortcut.register('CommandOrControl+Shift+X', () => {
     if (!mainWindow) return;
     if (mainWindow.isVisible()) {
       mainWindow.hide();
     } else {
-      mainWindow.show();
-      mainWindow.focus();
+      mainWindow.showInactive();
     }
   });
 
@@ -322,6 +320,21 @@ ipcMain.handle('set-click-through', (event, enabled) => {
     isClickThrough = !!enabled;
     mainWindow.setIgnoreMouseEvents(isClickThrough);
     return isClickThrough;
+  }
+  return false;
+});
+
+ipcMain.handle('set-focusable', (event, enabled) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const f = !!enabled;
+    mainWindow.setFocusable(f);
+    mainWindow.setSkipTaskbar(true);
+    if (f) {
+      mainWindow.focus();
+    } else {
+      mainWindow.blur();
+    }
+    return f;
   }
   return false;
 });

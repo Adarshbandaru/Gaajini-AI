@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('gaajini', {
   setStealth: (enabled) => ipcRenderer.invoke('set-stealth', enabled),
   setClickThrough: (enabled) => ipcRenderer.invoke('set-click-through', enabled),
+  setFocusable: (enabled) => ipcRenderer.invoke('set-focusable', enabled),
   setOpacity: (opacity) => ipcRenderer.invoke('set-opacity', opacity),
   toggleCameraAnchor: () => ipcRenderer.invoke('toggle-camera-anchor'),
   resizeWindowBounds: (bounds) => ipcRenderer.send('resize-window-bounds', bounds),

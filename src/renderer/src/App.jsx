@@ -129,6 +129,7 @@ export default function App() {
   const [copiedCodeBlock, setCopiedCodeBlock] = useState('');
   const [isAudioSignalLive, setIsAudioSignalLive] = useState(false);
   const [showHistoryPanel, setShowHistoryPanel] = useState(false);
+  const [holdAutoAsk, setHoldAutoAsk] = useState(false);
   const [sessionHistory, setSessionHistory] = useState([]);
 
   // Timer
@@ -168,6 +169,8 @@ export default function App() {
   aiProviderRef.current = aiProvider;
   const micEnabledRef = useRef(micEnabled);
   micEnabledRef.current = micEnabled;
+  const holdAutoAskRef = useRef(holdAutoAsk);
+  holdAutoAskRef.current = holdAutoAsk;
 
   // Build full snapshot for permanent disk + localStorage persistence
   const buildPersistPayload = () => ({
@@ -290,6 +293,12 @@ export default function App() {
       };
     }
   }, [loopbackEnabled]);
+
+  // Keep browser/interview tab focused unless user opens Settings or Notes
+  useEffect(() => {
+    if (!window.gaajini?.setFocusable) return;
+    window.gaajini.setFocusable(Boolean(showSettings || activeTab === 'cheat_sheet'));
+  }, [showSettings, activeTab]);
 
   // Sync hardware mic track state immediately whenever micEnabled toggles
   useEffect(() => {
@@ -585,8 +594,8 @@ export default function App() {
               interimBufferRef.current = '';
             }
             if (!fullUtterance) return;
-            if (!autoAnswerRef.current) {
-              console.log(`[STT] Skip auto-answer (disabled): "${fullUtterance}"`);
+            if (!autoAnswerRef.current || holdAutoAskRef.current) {
+              console.log(`[STT] Skip auto-answer (${holdAutoAskRef.current ? 'Hold active' : 'disabled'}): "${fullUtterance}"`);
               return;
             }
 
@@ -1185,8 +1194,19 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Ask Now, Font Zoom & Clear */}
+                  {/* Ask Now, Hold (Long Question), Font Zoom & Clear */}
                   <div class="flex items-center gap-1.5 text-slate-400">
+                    <button
+                      onClick={() => setHoldAutoAsk((h) => !h)}
+                      aria-label="Hold auto-ask for long multi-part questions"
+                      class={`text-[9px] font-mono px-1.5 py-0.5 rounded border transition ${
+                        holdAutoAsk
+                          ? 'bg-amber-200 text-slate-900 border-amber-300 font-semibold'
+                          : 'bg-black/40 text-slate-400 border-white/[0.08] hover:text-slate-200'
+                      }`}
+                    >
+                      {holdAutoAsk ? 'HOLD ON' : 'Hold'}
+                    </button>
                     {(transcript || interimTranscript) && (
                       <button
                         onClick={() => {
@@ -1647,8 +1667,21 @@ export default function App() {
                 <input
                   type="text"
                   value={customQuestion}
+                  onMouseDown={() => window.gaajini?.setFocusable?.(true)}
+                  onFocus={() => window.gaajini?.setFocusable?.(true)}
+                  onBlur={() => {
+                    if (!showSettings && activeTab !== 'cheat_sheet') {
+                      window.gaajini?.setFocusable?.(false);
+                    }
+                  }}
                   onChange={(e) => setCustomQuestion(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleAskAI()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      handleAskAI();
+                      e.currentTarget.blur();
+                      window.gaajini?.setFocusable?.(false);
+                    }
+                  }}
                   placeholder="Ask anything or paste coding problem..."
                   class="flex-1 bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
                 />

@@ -2,7 +2,7 @@
 
 **Gaajini AI** is a state-of-the-art, real-time AI interview assistant designed to be faster, cleaner, and strictly undetectable during live technical, coding, and behavioral interviews.
 
-Built from an exhaustive reverse-engineering analysis of industry tools (Parakeet AI & Nandaki), Gaajini AI solves their core limitations with lower latency, smarter turn-taking, multimodal screen-capture solving, and true stealth capabilities.
+Gaajini AI solves their core limitations with lower latency, smarter turn-taking, multimodal screen-capture solving, and true stealth capabilities.
 
 ---
 

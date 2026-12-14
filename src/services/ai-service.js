@@ -80,8 +80,8 @@ export class AIService {
 
     const langGuide =
       this.codingLanguage && this.codingLanguage !== 'Auto'
-        ? `CODE LANGUAGE = ${this.codingLanguage}: write ALL code examples and solutions strictly in ${this.codingLanguage} (never switch to another language unless explicitly asked).`
-        : 'CODE LANGUAGE = AUTO: match the language named in the question (or Java/Python/SQL if unspecified).';
+        ? `CODE LANGUAGE = ${this.codingLanguage} (unless a screen problem/editor already shows starter code or a selected language — always match the pre-existing screen language first; otherwise strictly write code in ${this.codingLanguage}).`
+        : 'CODE LANGUAGE = AUTO: match the language/starter code shown on screen or named in the question (or Java/Python/SQL if unspecified).';
 
     return `STYLE:\n- ${formatGuide}\n- ${lengthGuide}\n- ${toneGuide}\n- ${langGuide}\n- ${starGuide}\n- ${fillerGuide}`;
   }
@@ -141,7 +141,8 @@ ${this.getStyleGuidance()}${companyGuidance}${profileBlock}${fewShotSection}${hi
 RULES:
 1. First person ("I", "we"), speakable out loud. Follow STYLE & CODE LANGUAGE strictly.
 2. No meta-headings ("Here is how I would answer", "Likely Follow-Ups") and no LaTeX math ($O(1)$ -> write O(1)).
-3. If an image is attached, solve the problem shown on screen accurately with optimal complexity.`;
+3. For coding problems: check constraints (e.g. N <= 10^5 -> avoid O(N^2), handle overflow/empty/edge cases) and guarantee optimal Time/Space complexity.
+4. If an image/screenshot is attached: first check if the editor already has starter code or a selected language (e.g. C++, Java, Python, JS) — if so, use THAT exact language and starter signature; otherwise use CODE LANGUAGE. Solve accurately from the exact problem & sample I/O on screen.`;
   }
 
   async warmUp() {

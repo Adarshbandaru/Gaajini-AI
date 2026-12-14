@@ -495,7 +495,7 @@ export default function App() {
       window.gaajini.onScreenCaptured((dataUrl) => {
         if (handleAskAIRef.current) {
           handleAskAIRef.current(
-            'Read the problem on screen carefully and provide the optimal approach, key steps, clean code, and Time/Space complexity.',
+            'Read the problem on screen carefully (constraints, sample input/output, and any pre-existing language or starter code). If a coding language or starter signature is already visible on screen, use THAT exact language and signature; otherwise use my preferred coding language. Give the optimal approach, clean code, and Time/Space complexity.',
             { imageDataUrl: dataUrl || null, skipCache: true }
           );
         }
@@ -1001,7 +1001,7 @@ export default function App() {
       const innerH = answerInnerRef.current ? answerInnerRef.current.scrollHeight : 120;
       const updateBarH = updateInfo?.hasUpdate && !updateDismissed ? 38 : 0;
       const historyH = showHistoryPanel ? 120 : 0;
-      const mainChrome = (showStylePanel ? 364 : 318) + updateBarH + historyH;
+      const mainChrome = (showStylePanel ? 386 : 318) + updateBarH + historyH;
       window.gaajini.resizeWindowBounds({
         width: desiredWidth,
         height: Math.max(400, mainChrome + innerH)
@@ -1450,17 +1450,19 @@ export default function App() {
                     >
                       Fillers: {useFillerWords ? 'ON' : 'OFF'}
                     </button>
-                    <div class="flex items-center gap-1">
+                    <div class="flex flex-wrap items-center gap-1">
                       <span class="text-slate-400 font-semibold">Code:</span>
-                      <select
-                        value={codingLanguage}
-                        onChange={(e) => setCodingLanguage(e.target.value)}
-                        class="bg-black/60 border border-white/[0.12] rounded px-1.5 py-0.5 text-slate-200 text-[10px] focus:outline-none"
-                      >
-                        {['Auto', 'Python', 'Java', 'C++', 'JavaScript', 'TypeScript', 'C#', 'Go', 'SQL'].map((lang) => (
-                          <option key={lang} value={lang}>{lang}</option>
-                        ))}
-                      </select>
+                      {['Auto', 'Python', 'Java', 'C++', 'JavaScript', 'TypeScript', 'C#', 'Go', 'SQL'].map((lang) => (
+                        <button
+                          key={lang}
+                          onClick={() => setCodingLanguage(lang)}
+                          class={`px-1.5 py-0.5 rounded ${
+                            codingLanguage === lang ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
+                          }`}
+                        >
+                          {lang}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -1959,22 +1961,29 @@ export default function App() {
                     />
                   </div>
 
-                  <div class="flex items-center justify-between p-2.5 bg-black/30 rounded-lg border border-white/[0.08]">
+                  <div class="p-2.5 bg-black/30 rounded-lg border border-white/[0.08] space-y-2">
                     <div>
                       <div class="font-medium text-slate-200">Preferred Coding Language</div>
                       <div class="text-[10px] text-slate-400">
-                        All coding solutions will be generated in this language unless the question specifies otherwise.
+                        Used whenever no pre-existing language or starter code is detected on screen.
                       </div>
                     </div>
-                    <select
-                      value={codingLanguage}
-                      onChange={(e) => setCodingLanguage(e.target.value)}
-                      class="bg-black/60 border border-white/[0.12] rounded-lg px-2 py-1 text-slate-100 text-xs focus:outline-none"
-                    >
+                    <div class="flex flex-wrap gap-1.5">
                       {['Auto', 'Python', 'Java', 'C++', 'JavaScript', 'TypeScript', 'C#', 'Go', 'SQL'].map((lang) => (
-                        <option key={lang} value={lang}>{lang}</option>
+                        <button
+                          key={lang}
+                          type="button"
+                          onClick={() => setCodingLanguage(lang)}
+                          class={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                            codingLanguage === lang
+                              ? 'bg-slate-200 text-slate-900 font-semibold'
+                              : 'bg-white/[0.06] text-slate-300 hover:bg-white/[0.12]'
+                          }`}
+                        >
+                          {lang}
+                        </button>
                       ))}
-                    </select>
+                    </div>
                   </div>
 
                   <div class="flex items-center justify-between gap-2 p-2.5 bg-black/30 rounded-lg border border-white/[0.08]">

@@ -834,39 +834,64 @@ ipcMain.handle('install-github-update', async () => {
 
     const currentExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
     const ps1Path = path.join(os.tmpdir(), `gaajini-self-update-${Date.now()}.ps1`);
+    const logPath = path.join(os.tmpdir(), 'gaajini-update.log');
+    const dstDir = path.dirname(currentExe);
+    const dstBaseName = path.basename(currentExe, '.exe');
     const psScript = `
+$ErrorActionPreference = 'Continue'
 $pidToWait = ${process.pid}
+$dstName = '${dstBaseName.replace(/'/g, "''")}'
 $src = '${tmpExe.replace(/'/g, "''")}'
 $dst = '${currentExe.replace(/'/g, "''")}'
-for ($i = 0; $i -lt 40; $i++) {
-  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }
+$dstDir = '${dstDir.replace(/'/g, "''")}'
+$log = '${logPath.replace(/'/g, "''")}'
+"Starting self-update at $(Get-Date)" | Out-File -FilePath $log -Encoding utf8
+for ($i = 0; $i -lt 50; $i++) {
+  $p1 = Get-Process -Id $pidToWait -ErrorAction SilentlyContinue
+  $p2 = Get-Process -Name $dstName -ErrorAction SilentlyContinue
+  if (-not $p1 -and -not $p2) { break }
   Start-Sleep -Milliseconds 300
 }
-Start-Sleep -Milliseconds 400
-for ($i = 0; $i -lt 15; $i++) {
+Start-Sleep -Milliseconds 600
+$copied = $false
+for ($i = 0; $i -lt 25; $i++) {
   try {
     Copy-Item -Path $src -Destination $dst -Force -ErrorAction Stop
     Remove-Item -Path $src -Force -ErrorAction SilentlyContinue
+    $copied = $true
+    "Replaced $dst cleanly on attempt $i" | Out-File -FilePath $log -Append -Encoding utf8
     break
   } catch {
     Start-Sleep -Milliseconds 400
   }
 }
-Start-Process -FilePath $dst
+$toLaunch = if ($copied) { $dst } else { $src }
+$launchDir = Split-Path -Parent $toLaunch
+"Launching $toLaunch" | Out-File -FilePath $log -Append -Encoding utf8
+try {
+  Start-Process -FilePath $toLaunch -WorkingDirectory $launchDir
+} catch {
+  cmd.exe /c start "" "$toLaunch"
+}
 Remove-Item -Path $PSCommandPath -Force -ErrorAction SilentlyContinue
 `;
     fs.writeFileSync(ps1Path, psScript, 'utf8');
     sendProgress({ stage: 'restarting', percent: 100, message: 'Installing & restarting...' });
 
-    const updater = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ps1Path], {
-      detached: true,
-      stdio: 'ignore'
-    });
+    const updater = spawn(
+      'cmd.exe',
+      ['/c', 'start', '""', '/min', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ps1Path],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      }
+    );
     updater.unref();
 
     setTimeout(() => {
-      app.quit();
-    }, 450);
+      app.exit(0);
+    }, 350);
 
     return { ok: true, mode: 'portable' };
   } catch (err) {

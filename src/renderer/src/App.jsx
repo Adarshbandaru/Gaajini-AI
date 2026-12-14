@@ -134,6 +134,22 @@ export default function App() {
   const [showHistoryPanel, setShowHistoryPanel] = useState(false);
   const [holdAutoAsk, setHoldAutoAsk] = useState(false);
   const [sessionHistory, setSessionHistory] = useState([]);
+  const [usageStats, setUsageStats] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('gaajini_usage_stats') || 'null');
+      return saved && typeof saved === 'object'
+        ? {
+            totalQuestions: Number(saved.totalQuestions) || 0,
+            totalSessions: Number(saved.totalSessions) || 0,
+            cacheHits: Number(saved.cacheHits) || 0,
+            screenSolves: Number(saved.screenSolves) || 0,
+            allQuestions: Array.isArray(saved.allQuestions) ? saved.allQuestions : []
+          }
+        : { totalQuestions: 0, totalSessions: 0, cacheHits: 0, screenSolves: 0, allQuestions: [] };
+    } catch (e) {
+      return { totalQuestions: 0, totalSessions: 0, cacheHits: 0, screenSolves: 0, allQuestions: [] };
+    }
+  });
 
   // Timer
   const [timerSeconds, setTimerSeconds] = useState(0);
@@ -200,10 +216,14 @@ export default function App() {
     ollamaUrl,
     ollamaModel,
     micEnabled,
-    autoAnswerEnabled
+    autoAnswerEnabled,
+    usageStats
   });
 
   const writeLocalStorageFromPayload = (p) => {
+    if (p.usageStats && typeof p.usageStats === 'object') {
+      localStorage.setItem('gaajini_usage_stats', JSON.stringify(p.usageStats));
+    }
     if (p.deepgramKey !== undefined) localStorage.setItem('gaajini_deepgram_key', p.deepgramKey);
     if (p.aiProvider !== undefined) localStorage.setItem('gaajini_ai_provider', p.aiProvider);
     if (p.aiKey !== undefined) localStorage.setItem('gaajini_ai_key', p.aiKey);
@@ -265,7 +285,8 @@ export default function App() {
     ollamaUrl,
     ollamaModel,
     micEnabled,
-    autoAnswerEnabled
+    autoAnswerEnabled,
+    usageStats
   ]);
 
   // Load Audio Output Devices
@@ -423,6 +444,18 @@ export default function App() {
     if (data.ollamaModel) setOllamaModel(data.ollamaModel);
     if (typeof data.micEnabled === 'boolean') setMicEnabled(data.micEnabled);
     if (typeof data.autoAnswerEnabled === 'boolean') setAutoAnswerEnabled(data.autoAnswerEnabled);
+    if (data.usageStats && typeof data.usageStats === 'object' && !fromExternal) {
+      setUsageStats((prev) => ({
+        totalQuestions: Math.max(prev.totalQuestions, Number(data.usageStats.totalQuestions) || 0),
+        totalSessions: Math.max(prev.totalSessions, Number(data.usageStats.totalSessions) || 0),
+        cacheHits: Math.max(prev.cacheHits, Number(data.usageStats.cacheHits) || 0),
+        screenSolves: Math.max(prev.screenSolves, Number(data.usageStats.screenSolves) || 0),
+        allQuestions:
+          Array.isArray(data.usageStats.allQuestions) && data.usageStats.allQuestions.length >= prev.allQuestions.length
+            ? data.usageStats.allQuestions
+            : prev.allQuestions
+      }));
+    }
 
     writeLocalStorageFromPayload(data);
     if (fromExternal) {
@@ -600,6 +633,7 @@ export default function App() {
       await startAudio();
       setIsListening(true);
       setIsTimerRunning(true);
+      setUsageStats((prev) => ({ ...prev, totalSessions: prev.totalSessions + 1 }));
     }
   };
 
@@ -872,6 +906,20 @@ export default function App() {
         ...prev,
         { question: query, answer: instantHit.answer, timestamp: new Date().toLocaleTimeString() }
       ]);
+      setUsageStats((prev) => ({
+        ...prev,
+        totalQuestions: prev.totalQuestions + 1,
+        cacheHits: prev.cacheHits + 1,
+        allQuestions: [
+          {
+            question: query,
+            answer: instantHit.answer,
+            timestamp: new Date().toLocaleString(),
+            source: '0ms Cache'
+          },
+          ...prev.allQuestions
+        ].slice(0, 100)
+      }));
       return;
     }
 
@@ -932,6 +980,20 @@ export default function App() {
           ...prev,
           { question: query, answer: completedText, timestamp: new Date().toLocaleTimeString() }
         ]);
+        setUsageStats((prev) => ({
+          ...prev,
+          totalQuestions: prev.totalQuestions + 1,
+          screenSolves: prev.screenSolves + (imgUrl ? 1 : 0),
+          allQuestions: [
+            {
+              question: imgUrl ? '[Screen Problem Solve]' : query,
+              answer: completedText,
+              timestamp: new Date().toLocaleString(),
+              source: imgUrl ? 'Vision' : (aiProvider || 'AI')
+            },
+            ...prev.allQuestions
+          ].slice(0, 100)
+        }));
         flushQueuedIfAny();
       },
       (err) => {
@@ -978,7 +1040,7 @@ export default function App() {
   useEffect(() => {
     if (!window.gaajini?.resizeWindowBounds) return;
     const hasCodeBlock = answer && answer.includes('```');
-    const desiredWidth = isWide || hasCodeBlock || mode === 'coding' ? 820 : 660;
+    const desiredWidth = isWide ? 900 : (hasCodeBlock ? 820 : 660);
 
     const updateBounds = () => {
       if (isCompact) {
@@ -1771,23 +1833,96 @@ export default function App() {
               </div>
             </>
           ) : (
-            /* Cheat Sheet & Personal Notes Drawer */
-            <div class="flex-1 glass-card rounded-xl p-3.5 flex flex-col overflow-hidden">
-              <div class="flex items-center justify-between text-xs pb-2 border-b border-white/[0.08] mb-2">
+            /* Usage Analytics, Complete History & Personal Cheat Sheet */
+            <div class="flex-1 glass-card rounded-xl p-3 flex flex-col gap-2.5 overflow-hidden">
+              <div class="flex items-center justify-between text-xs pb-2 border-b border-white/[0.08] shrink-0">
                 <div class="flex items-center gap-1.5">
                   <BookOpen size={13} class="text-slate-300" />
                   <span class="font-bold tracking-tight text-slate-200">
-                    PERSONAL CHEAT SHEET & TALKING POINTS
+                    USAGE STATS, FULL HISTORY &amp; NOTES
                   </span>
                 </div>
-                <span class="text-[10px] text-slate-400">Saved permanently on disk</span>
+                <div class="flex items-center gap-2">
+                  <button
+                    onClick={() =>
+                      setUsageStats({ totalQuestions: 0, totalSessions: 0, cacheHits: 0, screenSolves: 0, allQuestions: [] })
+                    }
+                    class="text-[10px] text-slate-400 hover:text-rose-300 px-1.5 py-0.5 rounded bg-white/[0.04]"
+                  >
+                    Reset Stats
+                  </button>
+                  <button
+                    onClick={() => setActiveTab('live')}
+                    class="text-[10px] text-slate-200 bg-white/[0.08] hover:bg-white/[0.15] px-2 py-0.5 rounded"
+                  >
+                    Back to Live
+                  </button>
+                </div>
               </div>
-              <textarea
-                value={cheatNotes}
-                onChange={(e) => setCheatNotes(e.target.value)}
-                placeholder="Write your talking points, metrics, past projects, or salary expectations..."
-                class="flex-1 bg-transparent text-xs text-slate-200 focus:outline-none font-mono resize-none leading-relaxed"
-              ></textarea>
+
+              {/* Lifetime Usage Counters */}
+              <div class="grid grid-cols-4 gap-2 shrink-0">
+                <div class="p-2 rounded-lg bg-black/40 border border-white/[0.07] text-center">
+                  <div class="text-sm font-black text-slate-100">{usageStats.totalQuestions}</div>
+                  <div class="text-[9px] text-slate-400 uppercase tracking-wider">Questions</div>
+                </div>
+                <div class="p-2 rounded-lg bg-black/40 border border-white/[0.07] text-center">
+                  <div class="text-sm font-black text-slate-100">{usageStats.totalSessions}</div>
+                  <div class="text-[9px] text-slate-400 uppercase tracking-wider">Sessions</div>
+                </div>
+                <div class="p-2 rounded-lg bg-black/40 border border-white/[0.07] text-center">
+                  <div class="text-sm font-black text-slate-100">{usageStats.cacheHits}</div>
+                  <div class="text-[9px] text-slate-400 uppercase tracking-wider">0ms Hits</div>
+                </div>
+                <div class="p-2 rounded-lg bg-black/40 border border-white/[0.07] text-center">
+                  <div class="text-sm font-black text-slate-100">{usageStats.screenSolves}</div>
+                  <div class="text-[9px] text-slate-400 uppercase tracking-wider">Screen Solves</div>
+                </div>
+              </div>
+
+              {/* Complete Question History */}
+              <div class="flex-1 min-h-0 flex flex-col gap-1 overflow-hidden">
+                <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider shrink-0">
+                  All Questions Asked ({usageStats.allQuestions.length}) — Click any to view answer
+                </div>
+                <div class="flex-1 overflow-y-auto space-y-1 pr-1 bg-black/25 rounded-lg p-1.5 border border-white/[0.05]">
+                  {usageStats.allQuestions.length === 0 ? (
+                    <div class="text-[11px] text-slate-500 italic text-center py-4">
+                      No questions asked yet. Your complete interview history will be saved here permanently.
+                    </div>
+                  ) : (
+                    usageStats.allQuestions.map((item, idx) => (
+                      <button
+                        key={`${item.timestamp}-${idx}`}
+                        onClick={() => {
+                          setAnswer(item.answer);
+                          rootQuestionRef.current = item.question;
+                          setActiveTab('live');
+                        }}
+                        class="w-full text-left px-2 py-1.5 rounded bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.05] transition flex items-center justify-between gap-2"
+                      >
+                        <span class="truncate text-[11px] text-slate-200">{item.question}</span>
+                        <span class="text-[9px] font-mono text-slate-400 shrink-0">
+                          {item.source} · {item.timestamp}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Personal Talking Points */}
+              <div class="h-24 flex flex-col shrink-0">
+                <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
+                  Personal Talking Points (Saved on Disk)
+                </div>
+                <textarea
+                  value={cheatNotes}
+                  onChange={(e) => setCheatNotes(e.target.value)}
+                  placeholder="Write your talking points, metrics, past projects, or salary expectations..."
+                  class="flex-1 bg-black/35 border border-white/[0.07] rounded-lg p-2 text-xs text-slate-200 focus:outline-none font-mono resize-none leading-relaxed"
+                ></textarea>
+              </div>
             </div>
           )}
         </div>

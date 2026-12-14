@@ -17,9 +17,10 @@ if (typeof electronModule === 'string' || process.env.ELECTRON_RUN_AS_NODE !== u
 }
 
 const { app, BrowserWindow, ipcMain, globalShortcut, screen, desktopCapturer, shell } = electronModule;
-const { execSync } = require('child_process');
+const { execSync, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const http = require('http');
 
 const GITHUB_REPO = 'Adarshbandaru/Gaajini-AI';
@@ -730,6 +731,149 @@ async function checkForGitHubUpdates() {
 
 ipcMain.handle('check-for-updates', () => checkForGitHubUpdates());
 ipcMain.handle('get-update-status', () => latestUpdateStatus || { ok: false, hasUpdate: false, local: getLocalBuildMeta() });
+
+async function resolveLatestReleaseExeUrl() {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const resp = await fetch(`https://github.com/${GITHUB_REPO}/releases/latest`, {
+      redirect: 'follow',
+      headers: { 'User-Agent': 'Gaajini-AI-Updater' },
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!resp.ok || !resp.url.includes('/releases/tag/')) return null;
+    const tag = resp.url.split('/releases/tag/')[1].split(/[?#]/)[0];
+    if (!tag) return null;
+    const assetsRes = await fetchTextWithTimeout(
+      `https://github.com/${GITHUB_REPO}/releases/expanded_assets/${encodeURIComponent(tag)}`
+    );
+    if (!assetsRes.ok) return null;
+    const exeMatch = assetsRes.text.match(
+      new RegExp(`href="(/${GITHUB_REPO}/releases/download/[^"]+\\.exe)"`, 'i')
+    );
+    return exeMatch ? `https://github.com${exeMatch[1]}` : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+ipcMain.handle('install-github-update', async () => {
+  const sendProgress = (payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-install-progress', payload);
+    }
+  };
+
+  // Source / terminal mode: git pull + rebuild renderer + relaunch
+  if (!app.isPackaged) {
+    try {
+      const rootDir = path.join(__dirname, '../..');
+      sendProgress({ stage: 'pulling', message: 'Pulling latest commits from GitHub...' });
+      execSync('git pull --ff-only origin main', { cwd: rootDir, stdio: 'pipe' });
+      sendProgress({ stage: 'building', message: 'Rebuilding app...' });
+      execSync('npm run build:renderer', { cwd: rootDir, stdio: 'pipe' });
+      sendProgress({ stage: 'restarting', message: 'Restarting Gaajini AI...' });
+      setTimeout(() => {
+        app.relaunch();
+        app.exit(0);
+      }, 450);
+      return { ok: true, mode: 'source' };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  // Packaged portable .exe: download latest Release .exe, swap on exit, and relaunch
+  try {
+    sendProgress({ stage: 'checking', message: 'Finding latest release binary...' });
+    const exeUrl = await resolveLatestReleaseExeUrl();
+    if (!exeUrl) {
+      return {
+        ok: false,
+        needsManualRelease: true,
+        fallbackUrl: latestUpdateStatus?.commitUrl || GITHUB_COMMITS_URL,
+        error: 'Release .exe is still building on GitHub Actions (wait ~2 min after push) or no Release binary published yet.'
+      };
+    }
+
+    const tmpExe = path.join(os.tmpdir(), `Gaajini-AI-Update-${Date.now()}.exe`);
+    sendProgress({ stage: 'downloading', percent: 0, message: 'Downloading update...' });
+
+    const resp = await fetch(exeUrl, { redirect: 'follow', headers: { 'User-Agent': 'Gaajini-AI-Updater' } });
+    if (!resp.ok || !resp.body) {
+      return { ok: false, error: `Download failed (HTTP ${resp.status})` };
+    }
+
+    const totalBytes = Number(resp.headers.get('content-length')) || 0;
+    let receivedBytes = 0;
+    const writeStream = fs.createWriteStream(tmpExe);
+    const reader = resp.body.getReader();
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      writeStream.write(Buffer.from(value));
+      receivedBytes += value.byteLength;
+      if (totalBytes > 0) {
+        const percent = Math.min(99, Math.round((receivedBytes / totalBytes) * 100));
+        sendProgress({ stage: 'downloading', percent, message: `Downloading update (${percent}%)...` });
+      }
+    }
+    await new Promise((resolve, reject) => {
+      writeStream.on('finish', resolve);
+      writeStream.on('error', reject);
+      writeStream.end();
+    });
+
+    const stat = fs.statSync(tmpExe);
+    if (stat.size < 10 * 1024 * 1024) {
+      try { fs.unlinkSync(tmpExe); } catch (e) { }
+      return { ok: false, error: 'Downloaded update file was incomplete.' };
+    }
+
+    const currentExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+    const ps1Path = path.join(os.tmpdir(), `gaajini-self-update-${Date.now()}.ps1`);
+    const psScript = `
+$pidToWait = ${process.pid}
+$src = '${tmpExe.replace(/'/g, "''")}'
+$dst = '${currentExe.replace(/'/g, "''")}'
+for ($i = 0; $i -lt 40; $i++) {
+  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 300
+}
+Start-Sleep -Milliseconds 400
+for ($i = 0; $i -lt 15; $i++) {
+  try {
+    Copy-Item -Path $src -Destination $dst -Force -ErrorAction Stop
+    Remove-Item -Path $src -Force -ErrorAction SilentlyContinue
+    break
+  } catch {
+    Start-Sleep -Milliseconds 400
+  }
+}
+Start-Process -FilePath $dst
+Remove-Item -Path $PSCommandPath -Force -ErrorAction SilentlyContinue
+`;
+    fs.writeFileSync(ps1Path, psScript, 'utf8');
+    sendProgress({ stage: 'restarting', percent: 100, message: 'Installing & restarting...' });
+
+    const updater = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ps1Path], {
+      detached: true,
+      stdio: 'ignore'
+    });
+    updater.unref();
+
+    setTimeout(() => {
+      app.quit();
+    }, 450);
+
+    return { ok: true, mode: 'portable' };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
 ipcMain.handle('open-update-url', (_event, url) => {
   const safeFallback = GITHUB_COMMITS_URL;
   const target =
@@ -957,7 +1101,7 @@ function parseImageDataUrl(imageDataUrl) {
   return { mimeType: match[1], base64: match[2] };
 }
 
-async function fetchGeminiWithFallback({ requestId, model, apiKey, fullPrompt, imageDataUrl, onChunk, parentSignal }) {
+async function fetchGeminiWithFallback({ requestId, model, apiKey, fullPrompt, imageDataUrl, maxOutputTokens, onChunk, parentSignal }) {
   const discovered = await discoverGeminiFlashModels(apiKey);
   const baseFastFallbacks = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-3.6-flash', 'gemini-3.8-flash'];
   const pinned = lastWorkingModelCache.get(apiKey);
@@ -969,7 +1113,7 @@ async function fetchGeminiWithFallback({ requestId, model, apiKey, fullPrompt, i
   }
   const bodyJson = JSON.stringify({
     contents: [{ role: 'user', parts }],
-    generationConfig: { temperature: 0.45, maxOutputTokens: 950 }
+    generationConfig: { temperature: 0.4, maxOutputTokens: Number(maxOutputTokens) || 580 }
   });
 
   let lastError = null;
@@ -1009,7 +1153,7 @@ ipcMain.on('ai-stream-cancel', (_event, requestId) => {
 });
 
 ipcMain.on('ai-stream-start', async (event, req) => {
-  const { requestId, provider, model, apiKey, ollamaUrl, ollamaModel, systemPrompt, question, imageDataUrl } = req || {};
+  const { requestId, provider, model, apiKey, ollamaUrl, ollamaModel, systemPrompt, question, imageDataUrl, maxOutputTokens } = req || {};
   const parentCtrl = new AbortController();
   if (requestId) activeStreamControllers.set(requestId, parentCtrl);
   const send = (channel, payload) => {
@@ -1031,8 +1175,9 @@ ipcMain.on('ai-stream-start', async (event, req) => {
         requestId,
         model: model || provider,
         apiKey,
-        fullPrompt: `${systemPrompt}\n\nINTERVIEWER QUESTION OR QUERY:\n${question}`,
+        fullPrompt: `${systemPrompt}\n\nQUESTION:\n${question}`,
         imageDataUrl,
+        maxOutputTokens,
         onChunk,
         parentSignal: parentCtrl.signal
       });
@@ -1051,6 +1196,7 @@ ipcMain.on('ai-stream-start', async (event, req) => {
         body: JSON.stringify({
           model: 'gpt-4o',
           stream: true,
+          max_tokens: Number(maxOutputTokens) || 580,
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userContent }

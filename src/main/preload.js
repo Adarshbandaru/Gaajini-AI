@@ -46,14 +46,20 @@ contextBridge.exposeInMainWorld('gaajini', {
     return () => ipcRenderer.removeListener('profile-synced', handler);
   },
 
-  // GitHub Commit Update Checker
+  // GitHub Commit Update Checker & 1-Click Self-Updater
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
   getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
+  installUpdate: () => ipcRenderer.invoke('install-github-update'),
   openUpdateUrl: (url) => ipcRenderer.invoke('open-update-url', url),
   onUpdateStatus: (callback) => {
     const handler = (_event, status) => callback(status);
     ipcRenderer.on('update-status', handler);
     return () => ipcRenderer.removeListener('update-status', handler);
+  },
+  onUpdateInstallProgress: (callback) => {
+    const handler = (_event, progress) => callback(progress);
+    ipcRenderer.on('update-install-progress', handler);
+    return () => ipcRenderer.removeListener('update-install-progress', handler);
   },
 
   // Main-process AI Streaming (reliable Node HTTP/TLS + automatic fallbacks)

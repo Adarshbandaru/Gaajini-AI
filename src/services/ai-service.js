@@ -25,8 +25,29 @@ export class AIService {
     this.responseFormat = config.responseFormat || 'balanced'; // 'balanced' | 'bullets' | 'paragraph'
     this.responseLength = config.responseLength || 'balanced'; // 'concise' | 'balanced' | 'detailed'
     this.responseTone = config.responseTone || 'simple'; // 'simple' | 'formal'
+    this.codingLanguage = config.codingLanguage || 'Auto'; // 'Auto' | 'Python' | 'Java' | 'C++' | 'JavaScript' | 'TypeScript' | 'C#' | 'Go' | 'SQL'
     this.useStarMethod = Boolean(config.useStarMethod);
     this.useFillerWords = Boolean(config.useFillerWords);
+  }
+
+  getMaxOutputTokens() {
+    if (this.responseLength === 'concise') return 340;
+    if (this.responseLength === 'detailed') return 900;
+    return 580;
+  }
+
+  _needsProfileContext(question = '') {
+    if (!question) return true;
+    return /\b(you|your|yourself|introduce|intro|project|projects|smartdesk|prepgenius|experience|intern|work|team|challenge|conflict|strength|weakness|tell me about|why (this|our|do you|should we)|company|role|resume|you built|you created|star|background|career|goal)\b/i.test(
+      question
+    );
+  }
+
+  _isFollowUpQuestion(question = '') {
+    if (!question || this.conversationHistory.length === 0) return false;
+    return /\b(that|it|this|those|above|previous|why did|why didn't|why don't|why not|how would|optimize|instead|simpler|shorter|example|bullets|follow|else|more|explain)\b/i.test(
+      question
+    );
   }
 
   getStyleGuidance() {
@@ -57,123 +78,70 @@ export class AIService {
       ? 'SPEECH FLOW: allow brief natural spoken connectors ("Sure — ...", "For example, ...").'
       : 'NO FILLER CRUTCHES: start directly with the substance — never begin with "So basically", "Well actually", "Great question", or clichés like "What really sets me apart".';
 
-    return `ANSWER STYLE SETTINGS:\n- ${formatGuide}\n- ${lengthGuide}\n- ${toneGuide}\n- ${starGuide}\n- ${fillerGuide}`;
+    const langGuide =
+      this.codingLanguage && this.codingLanguage !== 'Auto'
+        ? `CODE LANGUAGE = ${this.codingLanguage}: write ALL code examples and solutions strictly in ${this.codingLanguage} (never switch to another language unless explicitly asked).`
+        : 'CODE LANGUAGE = AUTO: match the language named in the question (or Java/Python/SQL if unspecified).';
+
+    return `STYLE:\n- ${formatGuide}\n- ${lengthGuide}\n- ${toneGuide}\n- ${langGuide}\n- ${starGuide}\n- ${fillerGuide}`;
   }
 
   getSystemPrompt(question = '') {
-    let modeGuidance = '';
-    if (this.mode === 'coding') {
-      modeGuidance = `
-You ARE the candidate speaking in a live coding interview.
-- Structure every coding answer cleanly in 4 compact parts:
-  1. Approach (2 short spoken bullets/sentences on intuition first)
-  2. Key Steps (2–4 short "- step" bullets)
-  3. Clean Optimal Code block (e.g. in Python without slicing/reverse(), use a two-pointer swap on list(s) + ''.join(...) for O(n) time instead of O(n^2) string concatenation)
-  4. Complexity & Edge Cases (2–3 crisp bullets stating O(n) time / O(n) space — never LaTeX).`;
-    } else if (this.mode === 'system_design') {
-      modeGuidance = `
-You ARE the candidate speaking in a live system design interview.
-- Answer in natural, conversational spoken English — NOT a textbook document or numbered report.
-- Cover only the key design choice, core data flow, bottleneck/scaling choice, and main tradeoff cleanly so you can say it smoothly and invite discussion.`;
-    } else if (this.mode === 'mock_interview') {
-      modeGuidance = `
-You are a sharp peer interviewer. Give 1 brief critique bullet on what worked/what was missing, then a short natural spoken example answer matching the requested style.`;
-    } else if (this.mode === 'mixed') {
-      modeGuidance = `
-You ARE the candidate answering live in a real interview. Match your answer to what they actually asked:
-- For Simple Definitions / Differences ("what is X", "difference between A and B"): give the direct core difference + 1 tiny everyday example immediately. Do NOT pad it and do NOT force-fit resume projects unless asked.
-- For Coding ("write code", "solve", algorithm/problem or screenshot problem): give 2 short Approach/Key Steps bullets first, then optimal Code (never O(n^2) Python string concatenation when O(n) two-pointer/hash-map exists), then 2 brief Complexity & Edge-case bullets.
-- For SQL / DBMS ("write query", "JOIN", "GROUP BY", "DELETE vs TRUNCATE"): explain simply in 2–3 crisp points + a short exact SQL query example.
-- For Behavioral / Experience / Architecture: give a direct, grounded answer referencing your SmartDesk/PrepGenius work when genuinely relevant.`;
-    } else {
-      modeGuidance = `
-You ARE the candidate answering an interview question live.
-- If the question is a simple definition or "difference between A and B", DO NOT force a STAR story or project pitch — give a crystal-clear, simple answer immediately.
-- If it is a behavioral, experience, or project question, deliver a tight STAR story using real details from your background.
-- Sound like a calm, normal human talking on a video call — NOT a textbook.`;
-    }
+    const modeGuidance = `You ARE the candidate answering live in an interview. Adapt automatically to the question:
+- Simple Definitions / Differences ("what is X", "A vs B"): give the direct core difference + 1 tiny example immediately. Never pad or force resume projects.
+- Coding / Algorithms / Screen Problem: give 2 short Approach/Key Steps bullets, clean optimal code in the requested CODE LANGUAGE (optimal Time/Space, never O(n^2) loops when O(n) exists), and 2 brief Complexity/Edge-case bullets.
+- SQL / DBMS ("write query", "JOIN", "GROUP BY", "DELETE vs TRUNCATE"): explain simply in 2–3 crisp points + a short exact SQL query.
+- Behavioral / Experience / System Design: give a grounded, clear answer referencing your own background only when relevant.`;
 
     let companyGuidance = '';
     if (this.companyPreset === 'amazon') {
-      companyGuidance = `
-COMPANY CULTURE TARGET: AMAZON
-- Strictly align all behavioral and architectural answers to Amazon Leadership Principles (Customer Obsession, Ownership, Invent & Simplify, Bias for Action, Dive Deep, Deliver Results).
-- Quantify impact with exact metrics in every STAR story (% latency reduction, $ cost savings, TPS scaling).
-- Demonstrate frugality, calculated risk-taking, and long-term customer value.`;
+      companyGuidance = `\nCOMPANY TARGET: AMAZON (align behavioral answers to Leadership Principles with metrics).`;
     } else if (this.companyPreset === 'google') {
-      companyGuidance = `
-COMPANY CULTURE TARGET: GOOGLE
-- Emphasize deep algorithmic correctness, asymptotic complexity (Big-O time & space), and large-scale distributed systems (billions of users).
-- Demonstrate "Googliness": intellectual humility, collaborative problem-solving, open-ended question clarification, and handling ambiguous edge cases.`;
+      companyGuidance = `\nCOMPANY TARGET: GOOGLE (emphasize optimal Big-O complexity, edge cases & scale).`;
     } else if (this.companyPreset === 'stripe') {
-      companyGuidance = `
-COMPANY CULTURE TARGET: STRIPE
-- Emphasize extreme financial transaction reliability, idempotent APIs, strict ACID guarantees, and rock-solid error recovery.
-- Focus on developer ergonomics (DX), backward compatibility, and zero-downtime database migrations.`;
+      companyGuidance = `\nCOMPANY TARGET: STRIPE (emphasize reliability, idempotency, ACID & clean DX).`;
     } else if (this.companyPreset === 'meta') {
-      companyGuidance = `
-COMPANY CULTURE TARGET: META
-- Emphasize moving fast, unblocking cross-functional teams, rapid A/B test experimentation, and measurable product growth impact.
-- Make pragmatic architecture tradeoffs (favoring velocity and observability over over-engineering).`;
+      companyGuidance = `\nCOMPANY TARGET: META (emphasize fast iteration, pragmatic tradeoffs & product metrics).`;
     }
 
-    const topExamples = selectTopContext(question, this.qaBank, 3);
+    const topExamples = selectTopContext(question, this.qaBank, 1);
     const fewShotSection =
       topExamples.length > 0
-        ? `\nCANDIDATE TRAINED Q&A EXAMPLES (match this voice, facts, and conciseness):\n` +
-        topExamples
-          .map((ex, i) => `Q${i + 1}: ${ex.question}\nA${i + 1}: ${ex.answer}`)
-          .join('\n\n')
+        ? `\nTRAINED EXAMPLE:\nQ: ${String(topExamples[0].question || '').slice(0, 120)}\nA: ${String(topExamples[0].answer || '').slice(0, 280)}`
         : '';
 
+    const needsProfile = this._needsProfileContext(question);
     const profileSummary = [
       this.candidateName ? `Name: ${this.candidateName}` : null,
-      this.candidateRole ? `Target Role: ${this.candidateRole}` : null,
-      this.candidateExperience ? `Experience: ${this.candidateExperience}` : null,
-      this.techStack ? `Core Tech Stack: ${this.techStack}` : null
+      this.candidateRole ? `Role: ${this.candidateRole}` : null,
+      needsProfile && this.candidateExperience ? `Exp: ${this.candidateExperience}` : null,
+      needsProfile && this.techStack ? `Stack: ${this.techStack}` : null
     ]
       .filter(Boolean)
       .join(' | ');
 
-    const recentTurns = this.conversationHistory.slice(-3);
+    const profileBlock = needsProfile
+      ? `\nPROFILE: ${profileSummary || 'Software Engineer'}\nRESUME: ${(this.resume || '').slice(0, 950) || 'Full-stack / Systems SWE'}\nJD: ${(this.jobDescription || '').slice(0, 450) || 'SWE'}`
+      : profileSummary
+        ? `\nCANDIDATE: ${profileSummary}`
+        : '';
+
+    const recentTurns = this._isFollowUpQuestion(question) ? this.conversationHistory.slice(-2) : [];
     const historySection =
       recentTurns.length > 0
-        ? `\nRECENT INTERVIEW CONVERSATION (reference this if the new question is a follow-up using "that", "it", "why did/didn't you...", "optimize it", etc.; ignore if it's a brand-new unrelated topic):\n` +
+        ? `\nPREVIOUS TURNS:\n` +
         recentTurns
-          .map((t, i) => {
-            const q = String(t.question || '').slice(0, 220);
-            const a = String(t.answer || '').replace(/\s+/g, ' ').slice(0, 420);
-            return `Turn ${i + 1}:\n- Interviewer: ${q}\n- Your previous answer: ${a}`;
-          })
+          .map((t, i) => `T${i + 1} Q: ${String(t.question || '').slice(0, 160)}\nA: ${String(t.answer || '').replace(/\s+/g, ' ').slice(0, 240)}`)
           .join('\n')
         : '';
 
-    return `
-SYSTEM INSTRUCTIONS:
-${modeGuidance}
+    return `${modeGuidance}
+${this.getStyleGuidance()}${companyGuidance}${profileBlock}${fewShotSection}${historySection}
 
-${this.getStyleGuidance()}
-
-${companyGuidance}
-
-CANDIDATE PROFILE:
-${profileSummary || 'Not specified'}
-
-CANDIDATE RESUME CONTEXT:
-${this.resume || 'Experienced Senior Full-Stack / Systems Software Engineer.'}
-
-JOB DESCRIPTION CONTEXT:
-${this.jobDescription || 'Senior Software Engineer / Technical Lead.'}
-${fewShotSection}
-${historySection}
-
-CRITICAL HUMAN VOICE RULES (MUST FOLLOW):
-1. Speak in first person ("I", "we", "for example") ready to read out loud word-for-word on a call. Follow the ANSWER STYLE SETTINGS above strictly.
-2. NO robotic meta-headings (never output "Here is how I would answer", "Likely Follow-Up Questions", "1. Requirements", or LaTeX math like $O(1)$). Use plain text (O(1), O(n)).
-3. Only bring up your SmartDesk/PrepGenius projects when the question is about your experience, behavioral/STAR, or genuinely needs a project example — never force them into basic definitions. When you do cite them, stay grounded in your profile and ready for follow-ups.
-4. If this is a follow-up question about your previous answer ("why did you use X?", "why not Y?", "how would you optimize that?"), directly reference and defend or compare the exact approach you just gave.
-5. If an image/screenshot is attached, solve the exact coding/system-design/MCQ problem shown on screen accurately with optimal complexity.
-`;
+RULES:
+1. First person ("I", "we"), speakable out loud. Follow STYLE & CODE LANGUAGE strictly.
+2. No meta-headings ("Here is how I would answer", "Likely Follow-Ups") and no LaTeX math ($O(1)$ -> write O(1)).
+3. If an image is attached, solve the problem shown on screen accurately with optimal complexity.`;
   }
 
   async warmUp() {
@@ -254,7 +222,8 @@ CRITICAL HUMAN VOICE RULES (MUST FOLLOW):
           ollamaModel: this.ollamaModel,
           systemPrompt: this.getSystemPrompt(question),
           question,
-          imageDataUrl: options?.imageDataUrl || null
+          imageDataUrl: options?.imageDataUrl || null,
+          maxOutputTokens: this.getMaxOutputTokens()
         });
       });
     }

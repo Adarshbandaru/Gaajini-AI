@@ -1,0 +1,40 @@
+name: Build & Publish Portable Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build portable Windows executable
+        run: npm run build:exe
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0-r${{ github.run_number }}
+          name: Gaajini AI v1.0.0 (Build ${{ github.run_number }})
+          body: |
+            Automated portable Windows build from commit `${{ github.sha }}`.
+            Download `Gaajini-AI-1.0.0-Portable.exe` or click **Update Now** inside Gaajini AI.
+          files: |
+            release/Gaajini-AI-1.0.0-Portable.exe

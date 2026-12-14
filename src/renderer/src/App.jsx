@@ -49,21 +49,24 @@ export default function App() {
   const [isWide, setIsWide] = useState(false);
   const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem('gaajini_font_size')) || 13);
 
-  // Co-Pilot Mode: 'mixed' | 'interview' | 'coding' | 'system_design' | 'mock_interview'
-  const [mode, setMode] = useState(localStorage.getItem('gaajini_mode') || 'mixed');
+  // Adaptive Co-Pilot Mode (always smart auto-detect)
+  const [mode, setMode] = useState('mixed');
 
-  // Parakeet-style Answer Preferences (saved permanently across restarts)
+  // Parakeet-style Answer Preferences + Preferred Coding Language (saved permanently)
   const [responseFormat, setResponseFormat] = useState(localStorage.getItem('gaajini_response_format') || 'balanced');
   const [responseLength, setResponseLength] = useState(localStorage.getItem('gaajini_response_length') || 'balanced');
   const [responseTone, setResponseTone] = useState(localStorage.getItem('gaajini_response_tone') || 'simple');
+  const [codingLanguage, setCodingLanguage] = useState(localStorage.getItem('gaajini_coding_language') || 'Auto');
   const [useStarMethod, setUseStarMethod] = useState(localStorage.getItem('gaajini_use_star') === 'true');
   const [useFillerWords, setUseFillerWords] = useState(localStorage.getItem('gaajini_use_filler') === 'true');
   const [showStylePanel, setShowStylePanel] = useState(false);
 
-  // GitHub Commit Update Status
+  // GitHub Commit Update Status & 1-Click Self-Updater
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateProgressMsg, setUpdateProgressMsg] = useState('');
+  const [isUpdating, setIsUpdating] = useState(false);
 
   // Custom Ask AI input
   const [customQuestion, setCustomQuestion] = useState('');
@@ -187,6 +190,7 @@ export default function App() {
     responseFormat,
     responseLength,
     responseTone,
+    codingLanguage,
     useStarMethod,
     useFillerWords,
     fontSize,
@@ -211,6 +215,7 @@ export default function App() {
     if (p.responseFormat !== undefined) localStorage.setItem('gaajini_response_format', p.responseFormat);
     if (p.responseLength !== undefined) localStorage.setItem('gaajini_response_length', p.responseLength);
     if (p.responseTone !== undefined) localStorage.setItem('gaajini_response_tone', p.responseTone);
+    if (p.codingLanguage !== undefined) localStorage.setItem('gaajini_coding_language', p.codingLanguage);
     if (p.useStarMethod !== undefined) localStorage.setItem('gaajini_use_star', String(p.useStarMethod));
     if (p.useFillerWords !== undefined) localStorage.setItem('gaajini_use_filler', String(p.useFillerWords));
     if (p.fontSize !== undefined) localStorage.setItem('gaajini_font_size', String(p.fontSize));
@@ -250,6 +255,7 @@ export default function App() {
     responseFormat,
     responseLength,
     responseTone,
+    codingLanguage,
     useStarMethod,
     useFillerWords,
     fontSize,
@@ -309,21 +315,30 @@ export default function App() {
     }
   }, [micEnabled]);
 
-  // Fixed Teleprompter Auto-Scroll Effect (sub-pixel float accumulator works smoothly at any speed)
+  // Time-based Teleprompter Auto-Scroll Effect (smooth across any DPI/refresh rate)
   useEffect(() => {
     let animId = null;
     if (isAutoScrolling && answerContainerRef.current) {
-      scrollFloatRef.current = answerContainerRef.current.scrollTop;
-      const scrollStep = () => {
-        const node = answerContainerRef.current;
-        if (node) {
-          if (Math.abs(node.scrollTop - scrollFloatRef.current) > 3) {
-            scrollFloatRef.current = node.scrollTop;
-          }
-          const maxScroll = Math.max(0, node.scrollHeight - node.clientHeight);
-          if (scrollFloatRef.current < maxScroll) {
-            scrollFloatRef.current += scrollSpeed * 0.45;
-            node.scrollTop = scrollFloatRef.current;
+      const node = answerContainerRef.current;
+      const maxAtStart = Math.max(0, node.scrollHeight - node.clientHeight);
+      if (maxAtStart > 4 && node.scrollTop >= maxAtStart - 4) {
+        node.scrollTop = 0;
+      }
+      scrollFloatRef.current = node.scrollTop;
+      let lastTs = performance.now();
+
+      const scrollStep = (now) => {
+        const dtSec = Math.min(0.1, (now - lastTs) / 1000);
+        lastTs = now;
+        const el = answerContainerRef.current;
+        if (el) {
+          const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+          if (maxScroll > 0 && scrollFloatRef.current < maxScroll) {
+            scrollFloatRef.current = Math.min(maxScroll, scrollFloatRef.current + scrollSpeed * 32 * dtSec);
+            const targetInt = Math.round(scrollFloatRef.current);
+            if (targetInt !== Math.round(el.scrollTop)) {
+              el.scrollTop = targetInt;
+            }
           }
         }
         animId = requestAnimationFrame(scrollStep);
@@ -394,6 +409,7 @@ export default function App() {
     if (data.responseFormat) setResponseFormat(data.responseFormat);
     if (data.responseLength) setResponseLength(data.responseLength);
     if (data.responseTone) setResponseTone(data.responseTone);
+    if (data.codingLanguage) setCodingLanguage(data.codingLanguage);
     if (typeof data.useStarMethod === 'boolean') setUseStarMethod(data.useStarMethod);
     if (typeof data.useFillerWords === 'boolean') setUseFillerWords(data.useFillerWords);
     if (typeof data.fontSize === 'number') setFontSize(data.fontSize);
@@ -527,6 +543,12 @@ export default function App() {
           if (status?.hasUpdate) setUpdateDismissed(false);
         });
       }
+
+      if (window.gaajini.onUpdateInstallProgress) {
+        window.gaajini.onUpdateInstallProgress((prog) => {
+          setUpdateProgressMsg(prog?.message || 'Updating...');
+        });
+      }
     } else {
       hasHydratedRef.current = true;
     }
@@ -541,6 +563,25 @@ export default function App() {
       if (status?.hasUpdate) setUpdateDismissed(false);
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!window.gaajini?.installUpdate || isUpdating) return;
+    setIsUpdating(true);
+    setUpdateProgressMsg('Starting update...');
+    try {
+      const res = await window.gaajini.installUpdate();
+      if (!res?.ok) {
+        setIsUpdating(false);
+        setUpdateProgressMsg(res?.error || 'Update failed');
+        if (res?.needsManualRelease && res?.fallbackUrl) {
+          window.gaajini?.openUpdateUrl?.(res.fallbackUrl);
+        }
+      }
+    } catch (e) {
+      setIsUpdating(false);
+      setUpdateProgressMsg(e?.message || 'Update failed');
     }
   };
 
@@ -861,6 +902,7 @@ export default function App() {
       responseFormat: styleOverrides.responseFormat ?? responseFormat,
       responseLength: styleOverrides.responseLength ?? responseLength,
       responseTone: styleOverrides.responseTone ?? responseTone,
+      codingLanguage: styleOverrides.codingLanguage ?? codingLanguage,
       useStarMethod: styleOverrides.useStarMethod ?? useStarMethod,
       useFillerWords: styleOverrides.useFillerWords ?? useFillerWords
     });
@@ -952,8 +994,8 @@ export default function App() {
         return;
       }
       if (isAutoScrolling && answer) {
-        // Teleprompter reading strip: keep height fixed so text smoothly scrolls through viewport
-        window.gaajini.resizeWindowBounds({ width: desiredWidth, height: 340 });
+        // Compact Teleprompter reading strip so answers overflow & scroll visibly
+        window.gaajini.resizeWindowBounds({ width: desiredWidth, height: 265 });
         return;
       }
       const innerH = answerInnerRef.current ? answerInnerRef.current.scrollHeight : 120;
@@ -1014,11 +1056,12 @@ export default function App() {
 
           {updateInfo?.hasUpdate && (
             <button
-              onClick={() => window.gaajini?.openUpdateUrl?.(updateInfo.targetUrl)}
-              class="no-drag flex items-center gap-1 text-[10px] font-semibold text-amber-200 bg-amber-500/20 hover:bg-amber-500/30 px-2 py-0.5 rounded-full border border-amber-400/35 shrink-0 transition"
+              onClick={handleInstallUpdate}
+              disabled={isUpdating}
+              class="no-drag flex items-center gap-1 text-[10px] font-semibold text-amber-200 bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-60 px-2 py-0.5 rounded-full border border-amber-400/35 shrink-0 transition"
             >
               <ArrowUpCircle size={10} />
-              <span>{updateInfo.aheadBy > 1 ? `Update (${updateInfo.aheadBy})` : 'Update'}</span>
+              <span>{isUpdating ? (updateProgressMsg || 'Updating...') : (updateInfo.aheadBy > 1 ? `Update (${updateInfo.aheadBy})` : 'Update Now')}</span>
             </button>
           )}
 
@@ -1037,29 +1080,6 @@ export default function App() {
               <span class="w-[2px] bg-slate-300/80 rounded-full wave-bar-4"></span>
             </div>
           )}
-        </div>
-
-        {/* Mode Switcher */}
-        <div class="no-drag flex items-center bg-black/40 p-0.5 rounded-lg border border-white/[0.08] text-[10px] shrink-0">
-          {[
-            { id: 'mixed', label: 'Mix' },
-            { id: 'interview', label: 'STAR' },
-            { id: 'coding', label: 'Code' },
-            { id: 'system_design', label: 'Arch' },
-            { id: 'mock_interview', label: 'Mock' }
-          ].map((m) => (
-            <button
-              key={m.id}
-              onClick={() => setMode(m.id)}
-              class={`px-2 py-0.5 rounded-md font-medium transition-all ${
-                mode === m.id
-                  ? 'bg-slate-200 text-slate-900 shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {m.label}
-            </button>
-          ))}
         </div>
 
         {/* Right Window Controls (Guaranteed Visible) */}
@@ -1139,10 +1159,11 @@ export default function App() {
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <button
-              onClick={() => window.gaajini?.openUpdateUrl?.(updateInfo.targetUrl)}
-              class="px-2 py-0.5 rounded bg-amber-200 hover:bg-white text-slate-900 text-[10px] font-bold transition"
+              onClick={handleInstallUpdate}
+              disabled={isUpdating}
+              class="px-2 py-0.5 rounded bg-amber-200 hover:bg-white disabled:opacity-60 text-slate-900 text-[10px] font-bold transition"
             >
-              Get Update
+              {isUpdating ? (updateProgressMsg || 'Updating...') : 'Update & Restart'}
             </button>
             <button
               onClick={() => setUpdateDismissed(true)}
@@ -1289,7 +1310,7 @@ export default function App() {
                           : 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border-white/[0.08]'
                       }`}
                     >
-                      {responseTone === 'simple' ? 'Simple' : 'Formal'} · {responseLength} · {responseFormat}
+                      {responseTone === 'simple' ? 'Simple' : 'Formal'} · {responseLength} · {codingLanguage}
                     </button>
                   </div>
 
@@ -1309,15 +1330,27 @@ export default function App() {
                     </button>
 
                     {isAutoScrolling && (
-                      <button
-                        onClick={() =>
-                          setScrollSpeed((s) => (s >= 2.4 ? 0.8 : Number((s + 0.4).toFixed(1))))
-                        }
-                        class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/[0.06] text-slate-200 border border-white/[0.10] hover:bg-white/[0.12]"
-                        aria-label="Cycle scroll speed"
-                      >
-                        {scrollSpeed}x
-                      </button>
+                      <>
+                        <button
+                          onClick={() =>
+                            setScrollSpeed((s) => (s >= 2.4 ? 0.8 : Number((s + 0.4).toFixed(1))))
+                          }
+                          class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/[0.06] text-slate-200 border border-white/[0.10] hover:bg-white/[0.12]"
+                          aria-label="Cycle scroll speed"
+                        >
+                          {scrollSpeed}x
+                        </button>
+                        <button
+                          onClick={() => {
+                            scrollFloatRef.current = 0;
+                            if (answerContainerRef.current) answerContainerRef.current.scrollTop = 0;
+                          }}
+                          class="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-white/[0.06] text-slate-200 border border-white/[0.10] hover:bg-white/[0.12]"
+                          aria-label="Rewind teleprompter"
+                        >
+                          ↺
+                        </button>
+                      </>
                     )}
 
                     {answer && (
@@ -1417,6 +1450,18 @@ export default function App() {
                     >
                       Fillers: {useFillerWords ? 'ON' : 'OFF'}
                     </button>
+                    <div class="flex items-center gap-1">
+                      <span class="text-slate-400 font-semibold">Code:</span>
+                      <select
+                        value={codingLanguage}
+                        onChange={(e) => setCodingLanguage(e.target.value)}
+                        class="bg-black/60 border border-white/[0.12] rounded px-1.5 py-0.5 text-slate-200 text-[10px] focus:outline-none"
+                      >
+                        {['Auto', 'Python', 'Java', 'C++', 'JavaScript', 'TypeScript', 'C#', 'Go', 'SQL'].map((lang) => (
+                          <option key={lang} value={lang}>{lang}</option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 )}
 
@@ -1914,13 +1959,33 @@ export default function App() {
                     />
                   </div>
 
+                  <div class="flex items-center justify-between p-2.5 bg-black/30 rounded-lg border border-white/[0.08]">
+                    <div>
+                      <div class="font-medium text-slate-200">Preferred Coding Language</div>
+                      <div class="text-[10px] text-slate-400">
+                        All coding solutions will be generated in this language unless the question specifies otherwise.
+                      </div>
+                    </div>
+                    <select
+                      value={codingLanguage}
+                      onChange={(e) => setCodingLanguage(e.target.value)}
+                      class="bg-black/60 border border-white/[0.12] rounded-lg px-2 py-1 text-slate-100 text-xs focus:outline-none"
+                    >
+                      {['Auto', 'Python', 'Java', 'C++', 'JavaScript', 'TypeScript', 'C#', 'Go', 'SQL'].map((lang) => (
+                        <option key={lang} value={lang}>{lang}</option>
+                      ))}
+                    </select>
+                  </div>
+
                   <div class="flex items-center justify-between gap-2 p-2.5 bg-black/30 rounded-lg border border-white/[0.08]">
                     <div class="min-w-0 flex-1">
                       <div class="font-medium text-slate-200">
                         GitHub Auto-Update ({updateInfo?.local?.shortSha && updateInfo.local.shortSha !== 'unknown' ? `build ${updateInfo.local.shortSha}` : 'v1.0.0'})
                       </div>
                       <div class="text-[10px] text-slate-400 truncate">
-                        {updateInfo?.hasUpdate
+                        {isUpdating
+                          ? updateProgressMsg
+                          : updateInfo?.hasUpdate
                           ? `Update available (${updateInfo.shortSha}): ${updateInfo.commitMessage}`
                           : updateInfo?.ok
                           ? `Up to date with GitHub main (${updateInfo.shortSha})`
@@ -1931,10 +1996,11 @@ export default function App() {
                       {updateInfo?.hasUpdate && (
                         <button
                           type="button"
-                          onClick={() => window.gaajini?.openUpdateUrl?.(updateInfo.targetUrl)}
-                          class="px-2 py-1 rounded-lg bg-amber-200 hover:bg-white text-slate-900 text-[11px] font-semibold"
+                          onClick={handleInstallUpdate}
+                          disabled={isUpdating}
+                          class="px-2 py-1 rounded-lg bg-amber-200 hover:bg-white disabled:opacity-60 text-slate-900 text-[11px] font-semibold"
                         >
-                          Open
+                          {isUpdating ? 'Updating...' : 'Update & Restart'}
                         </button>
                       )}
                       <button

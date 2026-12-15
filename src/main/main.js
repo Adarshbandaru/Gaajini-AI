@@ -22,6 +22,11 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
+
+const LICENSE_SHEET_ID = '1ofFWSl6cYyFZBhTg2PaYm7sRcu7HXD85Gm2DJYbIYmA';
+const LICENSE_HMAC_SECRET = 'GaajiniAI-Lifelong-Gate-2026-AdarshBandaru-v1';
 
 const GITHUB_REPO = 'Adarshbandaru/Gaajini-AI';
 const GITHUB_BRANCH = 'main';
@@ -559,6 +564,236 @@ ipcMain.handle('open-web-portal', () => {
   shell.openExternal(portalUrl);
   return true;
 });
+
+function getMachineIdentity() {
+  let rawId = '';
+  if (process.platform === 'win32') {
+    try {
+      const out = execSync(
+        'reg query "HKLM\\SOFTWARE\\Microsoft\\Cryptography" /v MachineGuid',
+        { encoding: 'utf-8', windowsHide: true, timeout: 3000 }
+      );
+      const match = out.match(/MachineGuid\s+REG_SZ\s+([^\r\n]+)/i);
+      if (match && match[1]) rawId = match[1].trim();
+    } catch (_) { }
+  }
+  if (!rawId) {
+    rawId = `${os.hostname()}|${os.platform()}|${os.arch()}|${os.userInfo().username}`;
+  }
+  const hash = crypto
+    .createHash('sha256')
+    .update(`gaajini-device:${rawId}`)
+    .digest('hex')
+    .toUpperCase();
+  const code = `GJN-${hash.slice(0, 4)}-${hash.slice(4, 8)}-${hash.slice(8, 12)}`;
+  return { code, rawId };
+}
+
+function getLicenseFilePath() {
+  return path.join(app.getPath('userData'), 'gaajini-license.json');
+}
+
+function signLifelongLicense(code, rawId) {
+  return crypto
+    .createHmac('sha256', LICENSE_HMAC_SECRET)
+    .update(`${code}|${rawId}|LIFELONG`)
+    .digest('hex');
+}
+
+function readValidLocalLicense() {
+  const { code, rawId } = getMachineIdentity();
+  try {
+    const filePath = getLicenseFilePath();
+    if (fs.existsSync(filePath)) {
+      const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      const expectedSig = signLifelongLicense(code, rawId);
+      if (
+        data &&
+        data.code === code &&
+        typeof data.sig === 'string' &&
+        data.sig.length === expectedSig.length &&
+        crypto.timingSafeEqual(Buffer.from(data.sig), Buffer.from(expectedSig))
+      ) {
+        return {
+          activated: true,
+          code,
+          activatedAt: data.activatedAt || null
+        };
+      }
+    }
+  } catch (_) { }
+  return { activated: false, code };
+}
+
+function fetchHttpsText(targetUrl, redirectsLeft = 5) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      targetUrl,
+      {
+        headers: {
+          'User-Agent': 'Gaajini-AI-License-Check/1.0',
+          'Cache-Control': 'no-cache'
+        },
+        timeout: 10000
+      },
+      (res) => {
+        if (
+          res.statusCode >= 300 &&
+          res.statusCode < 400 &&
+          res.headers.location &&
+          redirectsLeft > 0
+        ) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, targetUrl).toString();
+          resolve(fetchHttpsText(nextUrl, redirectsLeft - 1));
+          return;
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error(`Google Sheet returned HTTP ${res.statusCode}`));
+          return;
+        }
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => resolve(body));
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('Google Sheet request timed out'));
+    });
+    req.on('error', reject);
+  });
+}
+
+function parseCsvRows(csvText) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  const text = (csvText || '').replace(/^\uFEFF/, '');
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\r') {
+      continue;
+    } else if (ch === '\n') {
+      row.push(field.trim());
+      if (row.some((cell) => cell !== '')) rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field !== '' || row.length > 0) {
+    row.push(field.trim());
+    if (row.some((cell) => cell !== '')) rows.push(row);
+  }
+  return rows;
+}
+
+async function checkSheetAndActivate() {
+  const local = readValidLocalLicense();
+  if (local.activated) {
+    return { ok: true, ...local };
+  }
+
+  const { code, rawId } = getMachineIdentity();
+  let csvText = '';
+  const urls = [
+    `https://docs.google.com/spreadsheets/d/${LICENSE_SHEET_ID}/export?format=csv&t=${Date.now()}`,
+    `https://docs.google.com/spreadsheets/d/${LICENSE_SHEET_ID}/gviz/tq?tqx=out:csv&t=${Date.now()}`
+  ];
+
+  let lastErr = null;
+  for (const u of urls) {
+    try {
+      csvText = await fetchHttpsText(u);
+      if (csvText) break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (!csvText) {
+    return {
+      ok: false,
+      activated: false,
+      code,
+      message: `Unable to reach verification sheet (${lastErr?.message || 'network error'}). Check internet & sheet sharing.`
+    };
+  }
+
+  const rows = parseCsvRows(csvText);
+  const target = code.toUpperCase();
+  const matchedRow = rows.find((r) => (r[0] || '').trim().toUpperCase() === target);
+
+  if (!matchedRow) {
+    return {
+      ok: true,
+      activated: false,
+      code,
+      status: 'pending',
+      message: 'Code not found in sheet yet. Send this Verification Code to the admin.'
+    };
+  }
+
+  const decision = (matchedRow[1] || '').trim().toLowerCase();
+  const approvedValues = new Set(['yes', 'y', 'true', '1', 'active', 'approved', 'allow']);
+  if (!approvedValues.has(decision)) {
+    return {
+      ok: true,
+      activated: false,
+      code,
+      status: 'denied',
+      message: 'Waiting for admin approval (set Column B to "yes" in the Google Sheet).'
+    };
+  }
+
+  try {
+    const payload = {
+      code,
+      activatedAt: new Date().toISOString(),
+      sig: signLifelongLicense(code, rawId)
+    };
+    fs.writeFileSync(getLicenseFilePath(), JSON.stringify(payload, null, 2), 'utf-8');
+    return {
+      ok: true,
+      activated: true,
+      code,
+      activatedAt: payload.activatedAt,
+      justActivated: true
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      activated: false,
+      code,
+      message: `Approved, but failed to save local license: ${err.message}`
+    };
+  }
+}
+
+ipcMain.handle('get-license-status', () => readValidLocalLicense());
+ipcMain.handle('verify-license', () => checkSheetAndActivate());
 
 function getLocalBuildMeta() {
   const rootDir = path.join(__dirname, '../..');

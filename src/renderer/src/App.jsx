@@ -26,7 +26,9 @@ import {
   MoveHorizontal,
   Upload,
   ArrowUpCircle,
-  History
+  History,
+  Lock,
+  RefreshCw
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -37,6 +39,14 @@ import { AIService } from '../../services/ai-service';
 import { matchTrainedAnswer } from '../../services/qa-engine';
 
 export default function App() {
+  // Device Verification & Lifelong License Gate
+  const [licenseChecked, setLicenseChecked] = useState(false);
+  const [isActivated, setIsActivated] = useState(false);
+  const [verificationCode, setVerificationCode] = useState('');
+  const [licenseStatusMsg, setLicenseStatusMsg] = useState('');
+  const [isVerifyingLicense, setIsVerifyingLicense] = useState(false);
+  const [codeCopied, setCodeCopied] = useState(false);
+
   // Navigation: 'live' | 'cheat_sheet'
   const [activeTab, setActiveTab] = useState('live');
 
@@ -117,7 +127,7 @@ export default function App() {
   const [testAIStatus, setTestAIStatus] = useState('');
   const [cheatNotes, setCheatNotes] = useState(
     localStorage.getItem('gaajini_cheat_notes') ||
-`### High-Impact Talking Points
+    `### High-Impact Talking Points
 - Add your quantified metrics, key architecture wins, and questions for the interviewer here.`
   );
   const [showSettings, setShowSettings] = useState(false);
@@ -139,12 +149,12 @@ export default function App() {
       const saved = JSON.parse(localStorage.getItem('gaajini_usage_stats') || 'null');
       return saved && typeof saved === 'object'
         ? {
-            totalQuestions: Number(saved.totalQuestions) || 0,
-            totalSessions: Number(saved.totalSessions) || 0,
-            cacheHits: Number(saved.cacheHits) || 0,
-            screenSolves: Number(saved.screenSolves) || 0,
-            allQuestions: Array.isArray(saved.allQuestions) ? saved.allQuestions : []
-          }
+          totalQuestions: Number(saved.totalQuestions) || 0,
+          totalSessions: Number(saved.totalSessions) || 0,
+          cacheHits: Number(saved.cacheHits) || 0,
+          screenSolves: Number(saved.screenSolves) || 0,
+          allQuestions: Array.isArray(saved.allQuestions) ? saved.allQuestions : []
+        }
         : { totalQuestions: 0, totalSessions: 0, cacheHits: 0, screenSolves: 0, allQuestions: [] };
     } catch (e) {
       return { totalQuestions: 0, totalSessions: 0, cacheHits: 0, screenSolves: 0, allQuestions: [] };
@@ -476,7 +486,7 @@ export default function App() {
     });
     await ai.streamAnswer(
       'Reply in 3 words: Connection working.',
-      () => {},
+      () => { },
       (text) => {
         const ms = Math.round(performance.now() - t0);
         const msg = `✅ Working (${ms}ms): "${text.slice(0, 60)}"`;
@@ -1036,6 +1046,79 @@ export default function App() {
     a.click();
   };
 
+  // Device Verification & Lifelong License Gate Check on Startup
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        if (!window.gaajini?.getLicenseStatus) {
+          if (!cancelled) {
+            setIsActivated(true);
+            setLicenseChecked(true);
+          }
+          return;
+        }
+        const status = await window.gaajini.getLicenseStatus();
+        if (cancelled) return;
+        setVerificationCode(status?.code || '');
+        if (status?.activated) {
+          setIsActivated(true);
+          setLicenseChecked(true);
+          return;
+        }
+        setLicenseChecked(true);
+        // Auto-check Google Sheet once on launch in case admin already approved
+        setIsVerifyingLicense(true);
+        const res = await window.gaajini.verifyLicense();
+        if (cancelled) return;
+        if (res?.code) setVerificationCode(res.code);
+        if (res?.activated) {
+          setIsActivated(true);
+          setLicenseStatusMsg('');
+        } else if (res?.message) {
+          setLicenseStatusMsg(res.message);
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setLicenseChecked(true);
+          setLicenseStatusMsg(e?.message || 'Verification check failed.');
+        }
+      } finally {
+        if (!cancelled) setIsVerifyingLicense(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleVerifyLicense = async () => {
+    if (!window.gaajini?.verifyLicense || isVerifyingLicense) return;
+    setIsVerifyingLicense(true);
+    setLicenseStatusMsg('');
+    try {
+      const res = await window.gaajini.verifyLicense();
+      if (res?.code) setVerificationCode(res.code);
+      if (res?.activated) {
+        setIsActivated(true);
+        setLicenseStatusMsg('');
+      } else {
+        setLicenseStatusMsg(res?.message || 'Not approved yet.');
+      }
+    } catch (e) {
+      setLicenseStatusMsg(e?.message || 'Verification failed.');
+    } finally {
+      setIsVerifyingLicense(false);
+    }
+  };
+
+  const handleCopyVerificationCode = () => {
+    if (!verificationCode) return;
+    navigator.clipboard.writeText(verificationCode);
+    setCodeCopied(true);
+    setTimeout(() => setCodeCopied(false), 2000);
+  };
+
   // Auto-size window horizontally & vertically dead-center under camera
   useEffect(() => {
     if (!window.gaajini?.resizeWindowBounds) return;
@@ -1043,6 +1126,10 @@ export default function App() {
     const desiredWidth = isWide ? 900 : (hasCodeBlock ? 820 : 660);
 
     const updateBounds = () => {
+      if (!isActivated) {
+        window.gaajini.resizeWindowBounds({ width: 520, height: 370 });
+        return;
+      }
       if (isCompact) {
         window.gaajini.resizeWindowBounds({ width: 660, height: 54 });
         return;
@@ -1080,7 +1167,88 @@ export default function App() {
       cancelAnimationFrame(rafId);
       if (observer) observer.disconnect();
     };
-  }, [answer, isGenerating, isCompact, isWide, isAutoScrolling, showSettings, showStylePanel, showHistoryPanel, updateInfo, updateDismissed, activeTab, fontSize, mode]);
+  }, [isActivated, licenseChecked, answer, isGenerating, isCompact, isWide, isAutoScrolling, showSettings, showStylePanel, showHistoryPanel, updateInfo, updateDismissed, activeTab, fontSize, mode]);
+
+  if (!licenseChecked || !isActivated) {
+    return (
+      <div
+        style={{ opacity, fontSize: `${fontSize}px` }}
+        class="h-screen w-screen flex flex-col bg-[#101216]/95 backdrop-blur-3xl text-slate-100 border border-white/[0.10] rounded-2xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.9)] overflow-hidden"
+      >
+        <div class="h-[1px] w-full hairline shrink-0"></div>
+
+        <div class="drag-region h-12 px-3 flex items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.02] shrink-0">
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-black tracking-wider text-slate-100">GAAJINI</span>
+            <div class="flex items-center gap-1 text-[10px] text-slate-300 bg-white/[0.05] px-2 py-0.5 rounded-full border border-white/[0.08]">
+              <Shield size={10} class="text-slate-200" />
+              <span class="font-medium tracking-tight">Undetectable</span>
+            </div>
+          </div>
+          <div class="flex items-center gap-1 text-slate-400">
+            <button
+              onClick={() => window.gaajini?.minimizeWindow()}
+              class="p-1.5 rounded-lg hover:bg-white/[0.08] hover:text-white transition"
+              aria-label="Minimize"
+            >
+              <Minus size={12} />
+            </button>
+            <button
+              onClick={() => window.gaajini?.closeWindow()}
+              class="p-1.5 rounded-lg hover:bg-red-500/20 hover:text-red-300 transition"
+              aria-label="Close"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+
+        <div class="flex-1 flex flex-col items-center justify-center p-5 text-center gap-3.5">
+          <div class="w-10 h-10 rounded-full bg-white/[0.06] border border-white/[0.12] flex items-center justify-center text-slate-200">
+            <Lock size={18} />
+          </div>
+
+          <div class="space-y-1">
+            <h2 class="text-sm font-bold tracking-wide text-slate-100">
+              DEVICE VERIFICATION REQUIRED
+            </h2>
+            <p class="text-[11px] text-slate-400 max-w-sm leading-relaxed">
+              Send this machine code to the admin to grant lifelong access. Once activated, it stays unlocked forever on this device.
+            </p>
+          </div>
+
+          <div class="w-full max-w-sm flex items-center justify-between gap-2 bg-black/50 border border-white/[0.12] rounded-xl px-3.5 py-2.5">
+            <span class="font-mono text-sm font-bold tracking-widest text-slate-100 select-all">
+              {verificationCode || 'Generating...'}
+            </span>
+            <button
+              onClick={handleCopyVerificationCode}
+              disabled={!verificationCode}
+              class="flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-slate-200 transition disabled:opacity-40"
+            >
+              {codeCopied ? <Check size={12} /> : <Copy size={12} />}
+              {codeCopied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+
+          <button
+            onClick={handleVerifyLicense}
+            disabled={!licenseChecked || isVerifyingLicense}
+            class="w-full max-w-sm flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-white text-slate-950 font-bold text-xs tracking-wide transition disabled:opacity-50"
+          >
+            <RefreshCw size={13} class={isVerifyingLicense ? 'animate-spin' : ''} />
+            {isVerifyingLicense ? 'Checking Access...' : 'Verify & Activate'}
+          </button>
+
+          {licenseStatusMsg && (
+            <p class="text-[11px] text-amber-300/90 max-w-sm leading-snug">
+              {licenseStatusMsg}
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -1150,11 +1318,10 @@ export default function App() {
           <button
             onClick={() => setIsWide((w) => !w)}
             aria-label={isWide ? 'Standard width' : 'Expand horizontally'}
-            class={`p-1.5 rounded-lg transition border ${
-              isWide
+            class={`p-1.5 rounded-lg transition border ${isWide
                 ? 'bg-white/[0.12] text-slate-100 border-white/[0.20]'
                 : 'text-slate-400 hover:bg-white/[0.06] border-transparent hover:text-slate-200'
-            }`}
+              }`}
           >
             <MoveHorizontal size={13} />
           </button>
@@ -1163,11 +1330,10 @@ export default function App() {
           <button
             onClick={() => setActiveTab(activeTab === 'live' ? 'cheat_sheet' : 'live')}
             aria-label="Toggle Notes"
-            class={`p-1.5 rounded-lg transition border ${
-              activeTab === 'cheat_sheet'
+            class={`p-1.5 rounded-lg transition border ${activeTab === 'cheat_sheet'
                 ? 'bg-white/[0.12] text-slate-100 border-white/[0.20]'
                 : 'text-slate-400 hover:bg-white/[0.06] border-transparent hover:text-slate-200'
-            }`}
+              }`}
           >
             <BookOpen size={13} />
           </button>
@@ -1261,11 +1427,10 @@ export default function App() {
                     <button
                       onClick={toggleMic}
                       aria-label="Toggle Microphone"
-                      class={`flex items-center gap-1 text-[9px] font-mono px-1.5 py-0.2 rounded border transition ${
-                        micEnabled
+                      class={`flex items-center gap-1 text-[9px] font-mono px-1.5 py-0.2 rounded border transition ${micEnabled
                           ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold'
                           : 'bg-black/40 text-slate-400 border-white/[0.08] hover:text-slate-200'
-                      }`}
+                        }`}
                     >
                       {micEnabled ? <Mic size={9} /> : <MicOff size={9} />}
                       {micEnabled ? 'MIC ON' : 'MIC OFF'}
@@ -1282,11 +1447,10 @@ export default function App() {
                     <button
                       onClick={() => setHoldAutoAsk((h) => !h)}
                       aria-label="Hold auto-ask for long multi-part questions"
-                      class={`text-[9px] font-mono px-1.5 py-0.5 rounded border transition ${
-                        holdAutoAsk
+                      class={`text-[9px] font-mono px-1.5 py-0.5 rounded border transition ${holdAutoAsk
                           ? 'bg-amber-200 text-slate-900 border-amber-300 font-semibold'
                           : 'bg-black/40 text-slate-400 border-white/[0.08] hover:text-slate-200'
-                      }`}
+                        }`}
                     >
                       {holdAutoAsk ? 'HOLD ON' : 'Hold'}
                     </button>
@@ -1366,11 +1530,10 @@ export default function App() {
                     <button
                       onClick={() => setShowStylePanel((v) => !v)}
                       aria-label="Answer style preferences"
-                      class={`text-[9px] font-medium px-2 py-0.5 rounded-full border transition ${
-                        showStylePanel
+                      class={`text-[9px] font-medium px-2 py-0.5 rounded-full border transition ${showStylePanel
                           ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold'
                           : 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border-white/[0.08]'
-                      }`}
+                        }`}
                     >
                       {responseTone === 'simple' ? 'Simple' : 'Formal'} · {responseLength} · {codingLanguage}
                     </button>
@@ -1380,11 +1543,10 @@ export default function App() {
                     {/* Teleprompter Auto-Scroll Controls */}
                     <button
                       onClick={() => setIsAutoScrolling(!isAutoScrolling)}
-                      class={`flex items-center gap-1 text-[10px] font-medium px-2.5 py-0.5 rounded-full border transition ${
-                        isAutoScrolling
+                      class={`flex items-center gap-1 text-[10px] font-medium px-2.5 py-0.5 rounded-full border transition ${isAutoScrolling
                           ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold'
                           : 'bg-white/[0.03] hover:bg-white/[0.08] text-slate-300 border-white/[0.08]'
-                      }`}
+                        }`}
                       aria-label="Teleprompter auto-scroll"
                     >
                       {isAutoScrolling ? <Pause size={9} /> : <Play size={9} />}
@@ -1428,11 +1590,10 @@ export default function App() {
                     {sessionHistory.length > 0 && (
                       <button
                         onClick={() => setShowHistoryPanel((v) => !v)}
-                        class={`flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full border transition ${
-                          showHistoryPanel
+                        class={`flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full border transition ${showHistoryPanel
                             ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold'
                             : 'bg-white/[0.03] hover:bg-white/[0.08] border-white/[0.08] hover:text-white'
-                        }`}
+                          }`}
                         aria-label="Toggle Q&A history"
                       >
                         <History size={10} /> {sessionHistory.length}
@@ -1460,9 +1621,8 @@ export default function App() {
                         <button
                           key={fmt}
                           onClick={() => setResponseFormat(fmt)}
-                          class={`px-1.5 py-0.5 rounded capitalize ${
-                            responseFormat === fmt ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
-                          }`}
+                          class={`px-1.5 py-0.5 rounded capitalize ${responseFormat === fmt ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
+                            }`}
                         >
                           {fmt}
                         </button>
@@ -1474,9 +1634,8 @@ export default function App() {
                         <button
                           key={len}
                           onClick={() => setResponseLength(len)}
-                          class={`px-1.5 py-0.5 rounded capitalize ${
-                            responseLength === len ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
-                          }`}
+                          class={`px-1.5 py-0.5 rounded capitalize ${responseLength === len ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
+                            }`}
                         >
                           {len}
                         </button>
@@ -1488,9 +1647,8 @@ export default function App() {
                         <button
                           key={t}
                           onClick={() => setResponseTone(t)}
-                          class={`px-1.5 py-0.5 rounded capitalize ${
-                            responseTone === t ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
-                          }`}
+                          class={`px-1.5 py-0.5 rounded capitalize ${responseTone === t ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
+                            }`}
                         >
                           {t}
                         </button>
@@ -1498,17 +1656,15 @@ export default function App() {
                     </div>
                     <button
                       onClick={() => setUseStarMethod((v) => !v)}
-                      class={`px-1.5 py-0.5 rounded border ${
-                        useStarMethod ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold' : 'bg-black/40 text-slate-400 border-white/[0.08]'
-                      }`}
+                      class={`px-1.5 py-0.5 rounded border ${useStarMethod ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold' : 'bg-black/40 text-slate-400 border-white/[0.08]'
+                        }`}
                     >
                       STAR: {useStarMethod ? 'ON' : 'OFF'}
                     </button>
                     <button
                       onClick={() => setUseFillerWords((v) => !v)}
-                      class={`px-1.5 py-0.5 rounded border ${
-                        useFillerWords ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold' : 'bg-black/40 text-slate-400 border-white/[0.08]'
-                      }`}
+                      class={`px-1.5 py-0.5 rounded border ${useFillerWords ? 'bg-slate-200 text-slate-900 border-slate-300 font-semibold' : 'bg-black/40 text-slate-400 border-white/[0.08]'
+                        }`}
                     >
                       Fillers: {useFillerWords ? 'ON' : 'OFF'}
                     </button>
@@ -1518,9 +1674,8 @@ export default function App() {
                         <button
                           key={lang}
                           onClick={() => setCodingLanguage(lang)}
-                          class={`px-1.5 py-0.5 rounded ${
-                            codingLanguage === lang ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
-                          }`}
+                          class={`px-1.5 py-0.5 rounded ${codingLanguage === lang ? 'bg-slate-200 text-slate-900 font-semibold' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.10]'
+                            }`}
                         >
                           {lang}
                         </button>
@@ -1809,11 +1964,10 @@ export default function App() {
                 <button
                   onClick={toggleMic}
                   aria-label="Toggle Microphone"
-                  class={`py-2.5 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition ${
-                    micEnabled
+                  class={`py-2.5 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition ${micEnabled
                       ? 'bg-slate-200 text-slate-900 border-slate-300 hover:bg-white'
                       : 'bg-white/[0.04] text-slate-300 border-white/[0.10] hover:bg-white/[0.08]'
-                  }`}
+                    }`}
                 >
                   {micEnabled ? <Mic size={13} /> : <MicOff size={13} />}
                   <span>{micEnabled ? 'Mic: ON' : 'Mic: OFF'}</span>
@@ -1821,11 +1975,10 @@ export default function App() {
 
                 <button
                   onClick={toggleListening}
-                  class={`flex-1 py-2.5 rounded-xl text-xs font-bold tracking-wide flex items-center justify-center gap-2 transition-all border ${
-                    isListening
+                  class={`flex-1 py-2.5 rounded-xl text-xs font-bold tracking-wide flex items-center justify-center gap-2 transition-all border ${isListening
                       ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border-rose-400/35'
                       : 'bg-slate-200 hover:bg-white text-slate-900 border-slate-300 shadow-sm'
-                  }`}
+                    }`}
                 >
                   <Headphones size={14} />
                   {isListening ? 'DISCONNECT COPILOT' : 'START LIVE INTERVIEW COPILOT'}
@@ -1953,25 +2106,22 @@ export default function App() {
             <div class="flex bg-black/40 p-0.5 rounded-lg border border-white/[0.08] mb-3 text-[11px] shrink-0">
               <button
                 onClick={() => setSettingsTab('ai')}
-                class={`flex-1 py-1 rounded-md font-medium transition ${
-                  settingsTab === 'ai' ? 'bg-slate-200 text-slate-900' : 'text-slate-400'
-                }`}
+                class={`flex-1 py-1 rounded-md font-medium transition ${settingsTab === 'ai' ? 'bg-slate-200 text-slate-900' : 'text-slate-400'
+                  }`}
               >
                 AI &amp; Speech
               </button>
               <button
                 onClick={() => setSettingsTab('audio')}
-                class={`flex-1 py-1 rounded-md font-medium transition ${
-                  settingsTab === 'audio' ? 'bg-slate-200 text-slate-900' : 'text-slate-400'
-                }`}
+                class={`flex-1 py-1 rounded-md font-medium transition ${settingsTab === 'audio' ? 'bg-slate-200 text-slate-900' : 'text-slate-400'
+                  }`}
               >
                 Audio Hardware
               </button>
               <button
                 onClick={() => setSettingsTab('profile')}
-                class={`flex-1 py-1 rounded-md font-medium transition ${
-                  settingsTab === 'profile' ? 'bg-slate-200 text-slate-900' : 'text-slate-400'
-                }`}
+                class={`flex-1 py-1 rounded-md font-medium transition ${settingsTab === 'profile' ? 'bg-slate-200 text-slate-900' : 'text-slate-400'
+                  }`}
               >
                 Profile &amp; Resume
               </button>
@@ -2109,11 +2259,10 @@ export default function App() {
                           key={lang}
                           type="button"
                           onClick={() => setCodingLanguage(lang)}
-                          class={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
-                            codingLanguage === lang
+                          class={`px-2 py-1 rounded-md text-[11px] font-medium transition ${codingLanguage === lang
                               ? 'bg-slate-200 text-slate-900 font-semibold'
                               : 'bg-white/[0.06] text-slate-300 hover:bg-white/[0.12]'
-                          }`}
+                            }`}
                         >
                           {lang}
                         </button>
@@ -2130,10 +2279,10 @@ export default function App() {
                         {isUpdating
                           ? updateProgressMsg
                           : updateInfo?.hasUpdate
-                          ? `Update available (${updateInfo.shortSha}): ${updateInfo.commitMessage}`
-                          : updateInfo?.ok
-                          ? `Up to date with GitHub main (${updateInfo.shortSha})`
-                          : updateInfo?.error || 'Checks Adarshbandaru/Gaajini-AI on startup'}
+                            ? `Update available (${updateInfo.shortSha}): ${updateInfo.commitMessage}`
+                            : updateInfo?.ok
+                              ? `Up to date with GitHub main (${updateInfo.shortSha})`
+                              : updateInfo?.error || 'Checks Adarshbandaru/Gaajini-AI on startup'}
                       </div>
                     </div>
                     <div class="flex items-center gap-1.5 shrink-0">

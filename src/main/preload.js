@@ -36,6 +36,10 @@ contextBridge.exposeInMainWorld('gaajini', {
     return () => ipcRenderer.removeListener('shortcut-action', handler);
   },
 
+  // Device Verification & Lifelong License Gate
+  getLicenseStatus: () => ipcRenderer.invoke('get-license-status'),
+  verifyLicense: () => ipcRenderer.invoke('verify-license'),
+
   // Web Portal & Persistent Profile Storage
   openWebPortal: () => ipcRenderer.invoke('open-web-portal'),
   getSavedProfile: () => ipcRenderer.invoke('get-saved-profile'),

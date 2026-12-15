@@ -159,7 +159,7 @@ const stagedPkg = {
     directories: {
       output: path.join(ROOT, 'release')
     },
-    afterPack: './scripts/after-pack-fuses.js',
+    afterPack: path.join(STAGE, 'scripts', 'after-pack-fuses.js'),
     files: [
       'src/main/main.js',
       'src/main/main.enc',

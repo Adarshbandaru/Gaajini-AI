@@ -46,6 +46,8 @@ export default function App() {
   const [licenseStatusMsg, setLicenseStatusMsg] = useState('');
   const [isVerifyingLicense, setIsVerifyingLicense] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
+  const [showAdminUnlock, setShowAdminUnlock] = useState(false);
+  const [adminPasskey, setAdminPasskey] = useState('');
 
   // Navigation: 'live' | 'cheat_sheet'
   const [activeTab, setActiveTab] = useState('live');
@@ -1018,10 +1020,26 @@ export default function App() {
   };
   handleAskAIRef.current = handleAskAI;
 
-  const copyAnswer = () => {
-    navigator.clipboard.writeText(answer);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const copyTextSafe = async (text) => {
+    if (!text) return false;
+    if (window.gaajini?.copyText) {
+      const ok = await window.gaajini.copyText(text);
+      if (ok) return true;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const copyAnswer = async () => {
+    const ok = await copyTextSafe(answer);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
   };
 
   const exportSession = () => {
@@ -1112,11 +1130,35 @@ export default function App() {
     }
   };
 
-  const handleCopyVerificationCode = () => {
+  const handleCopyVerificationCode = async () => {
     if (!verificationCode) return;
-    navigator.clipboard.writeText(verificationCode);
-    setCodeCopied(true);
-    setTimeout(() => setCodeCopied(false), 2000);
+    const ok = await copyTextSafe(verificationCode);
+    if (ok) {
+      setCodeCopied(true);
+      setTimeout(() => setCodeCopied(false), 2000);
+    }
+  };
+
+  const handleAdminUnlock = async (e) => {
+    if (e) e.preventDefault();
+    if (!window.gaajini?.verifyOwnerPasskey || !adminPasskey.trim() || isVerifyingLicense) return;
+    setIsVerifyingLicense(true);
+    setLicenseStatusMsg('');
+    try {
+      const res = await window.gaajini.verifyOwnerPasskey(adminPasskey);
+      if (res?.activated) {
+        window.gaajini?.setFocusable?.(false);
+        setAdminPasskey('');
+        setShowAdminUnlock(false);
+        setIsActivated(true);
+      } else {
+        setLicenseStatusMsg(res?.message || 'Invalid admin passkey.');
+      }
+    } catch (err) {
+      setLicenseStatusMsg(err?.message || 'Passkey check failed.');
+    } finally {
+      setIsVerifyingLicense(false);
+    }
   };
 
   // Auto-size window horizontally & vertically dead-center under camera
@@ -1127,7 +1169,7 @@ export default function App() {
 
     const updateBounds = () => {
       if (!isActivated) {
-        window.gaajini.resizeWindowBounds({ width: 520, height: 370 });
+        window.gaajini.resizeWindowBounds({ width: 520, height: showAdminUnlock ? 425 : 375 });
         return;
       }
       if (isCompact) {
@@ -1167,7 +1209,7 @@ export default function App() {
       cancelAnimationFrame(rafId);
       if (observer) observer.disconnect();
     };
-  }, [isActivated, licenseChecked, answer, isGenerating, isCompact, isWide, isAutoScrolling, showSettings, showStylePanel, showHistoryPanel, updateInfo, updateDismissed, activeTab, fontSize, mode]);
+  }, [isActivated, licenseChecked, showAdminUnlock, answer, isGenerating, isCompact, isWide, isAutoScrolling, showSettings, showStylePanel, showHistoryPanel, updateInfo, updateDismissed, activeTab, fontSize, mode]);
 
   if (!licenseChecked || !isActivated) {
     return (
@@ -1245,6 +1287,42 @@ export default function App() {
               {licenseStatusMsg}
             </p>
           )}
+
+          <div class="pt-1 flex flex-col items-center gap-2 w-full max-w-sm">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !showAdminUnlock;
+                setShowAdminUnlock(next);
+                if (!next) window.gaajini?.setFocusable?.(false);
+              }}
+              class="text-[10px] text-slate-500 hover:text-slate-300 transition underline underline-offset-2"
+            >
+              {showAdminUnlock ? 'Hide Admin Passkey' : 'Admin Passkey'}
+            </button>
+
+            {showAdminUnlock && (
+              <form onSubmit={handleAdminUnlock} class="w-full flex items-center gap-2">
+                <input
+                  type="password"
+                  value={adminPasskey}
+                  onInput={(e) => setAdminPasskey(e.target.value)}
+                  onMouseDown={() => window.gaajini?.setFocusable?.(true)}
+                  onFocus={() => window.gaajini?.setFocusable?.(true)}
+                  onBlur={() => window.gaajini?.setFocusable?.(false)}
+                  placeholder="Enter admin passkey..."
+                  class="flex-1 bg-black/50 border border-white/[0.12] rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-white/30"
+                />
+                <button
+                  type="submit"
+                  disabled={!adminPasskey.trim() || isVerifyingLicense}
+                  class="px-3 py-1.5 rounded-lg bg-white/[0.10] hover:bg-white/[0.20] text-slate-100 text-xs font-semibold transition disabled:opacity-40"
+                >
+                  Unlock
+                </button>
+              </form>
+            )}
+          </div>
         </div>
       </div>
     );

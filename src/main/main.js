@@ -16,7 +16,7 @@ if (typeof electronModule === 'string' || process.env.ELECTRON_RUN_AS_NODE !== u
   return;
 }
 
-const { app, BrowserWindow, ipcMain, globalShortcut, screen, desktopCapturer, shell } = electronModule;
+const { app, BrowserWindow, ipcMain, globalShortcut, screen, desktopCapturer, shell, clipboard } = electronModule;
 const { execSync, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -25,8 +25,28 @@ const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 
+if (app.isPackaged) {
+  const suspiciousFlags = [...process.execArgv, ...process.argv].some((a) =>
+    /--inspect|--remote-debugging-port/i.test(String(a || ''))
+  );
+  if (suspiciousFlags || (process.env.NODE_OPTIONS && /--inspect/i.test(process.env.NODE_OPTIONS))) {
+    app.exit(1);
+  }
+}
+
 const LICENSE_SHEET_ID = '1ofFWSl6cYyFZBhTg2PaYm7sRcu7HXD85Gm2DJYbIYmA';
-const LICENSE_HMAC_SECRET = 'GaajiniAI-Lifelong-Gate-2026-AdarshBandaru-v1';
+const OWNER_PASS_DIGEST = 'f88524636111ba255af0c9ac81c9e083f6295a7525e03766e37711c51c0427f3';
+const KEY_MASK = [0x5a, 0xa5, 0x3c, 0xc3, 0x69, 0x96, 0x0f, 0xf0];
+const MASKED_ROOT = [
+  223, 101, 187, 59, 135, 88, 218, 210,
+  28, 203, 191, 185, 104, 203, 114, 115,
+  85, 113, 133, 66, 31, 205, 21, 56,
+  131, 8, 27, 15, 50, 9, 243, 34
+];
+
+function getRootSecretBuffer() {
+  return Buffer.from(MASKED_ROOT.map((b, i) => b ^ KEY_MASK[i % KEY_MASK.length]));
+}
 
 const GITHUB_REPO = 'Adarshbandaru/Gaajini-AI';
 const GITHUB_BRANCH = 'main';
@@ -131,9 +151,16 @@ function createStealthOverlay() {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
+      devTools: !app.isPackaged,
       backgroundThrottling: false
     }
   });
+
+  if (app.isPackaged) {
+    mainWindow.webContents.on('devtools-opened', () => {
+      mainWindow.webContents.closeDevTools();
+    });
+  }
 
   mainWindow.webContents.setBackgroundThrottling(false);
 
@@ -197,6 +224,7 @@ function setupHotkeys() {
   // Camera Anchor Mode: Teleprompter directly under webcam for zero eye-movement (Ctrl+Shift+T or Ctrl+Shift+H)
   try {
     globalShortcut.register('CommandOrControl+Shift+T', () => {
+      if (!isLicenseActivated()) return;
       toggleCameraAnchor();
     });
   } catch (e) {
@@ -205,21 +233,24 @@ function setupHotkeys() {
 
   try {
     globalShortcut.register('CommandOrControl+Shift+H', () => {
+      if (!isLicenseActivated()) return;
       toggleCameraAnchor();
     });
   } catch (e) {
     console.error('Failed to register Ctrl+Shift+H:', e);
   }
 
-  // DevTools Toggle for diagnostics (Ctrl+Shift+I)
-  globalShortcut.register('CommandOrControl+Shift+I', () => {
-    if (!mainWindow) return;
-    if (mainWindow.webContents.isDevToolsOpened()) {
-      mainWindow.webContents.closeDevTools();
-    } else {
-      mainWindow.webContents.openDevTools({ mode: 'detach' });
-    }
-  });
+  // DevTools Toggle for diagnostics in dev builds only
+  if (!app.isPackaged) {
+    globalShortcut.register('CommandOrControl+Shift+I', () => {
+      if (!mainWindow) return;
+      if (mainWindow.webContents.isDevToolsOpened()) {
+        mainWindow.webContents.closeDevTools();
+      } else {
+        mainWindow.webContents.openDevTools({ mode: 'detach' });
+      }
+    });
+  }
 
   // Panic Key: Instantly toggle show/hide without stealing browser focus (Ctrl+Shift+X)
   globalShortcut.register('CommandOrControl+Shift+X', () => {
@@ -256,7 +287,7 @@ function setupHotkeys() {
 
   // Screenshot / Vision Solve Hotkey: Snap current screen region for AI (Ctrl+Shift+S)
   globalShortcut.register('CommandOrControl+Shift+S', async () => {
-    if (!mainWindow) return;
+    if (!mainWindow || !isLicenseActivated()) return;
     try {
       const sources = await desktopCapturer.getSources({
         types: ['screen'],
@@ -382,8 +413,18 @@ ipcMain.handle('close-window', () => {
   if (mainWindow) mainWindow.close();
 });
 
+ipcMain.handle('clipboard-write', (_event, text) => {
+  try {
+    clipboard.writeText(String(text || ''));
+    return true;
+  } catch (e) {
+    return false;
+  }
+});
+
 // Audio Loopback Handlers
 ipcMain.handle('list-audio-devices', () => {
+  if (!isLicenseActivated()) return [];
   if (nativeAddon && nativeAddon.listOutputDevices) {
     try {
       return nativeAddon.listOutputDevices();
@@ -395,6 +436,9 @@ ipcMain.handle('list-audio-devices', () => {
 });
 
 ipcMain.handle('start-system-loopback', (event, deviceId) => {
+  if (!isLicenseActivated()) {
+    return { ok: false, error: 'Device verification required.' };
+  }
   if (!nativeAddon || !nativeAddon.OutputLoopbackCapture) {
     return { ok: false, error: 'Native loopback addon not supported on this platform' };
   }
@@ -533,6 +577,7 @@ function startProfileSyncServer() {
 }
 
 ipcMain.handle('get-saved-profile', () => {
+  if (!isLicenseActivated()) return null;
   try {
     const p = getProfileFilePath();
     if (fs.existsSync(p)) {
@@ -543,6 +588,7 @@ ipcMain.handle('get-saved-profile', () => {
 });
 
 ipcMain.handle('save-profile', (_event, profileData) => {
+  if (!isLicenseActivated()) return { ok: false, error: 'Device verification required.' };
   try {
     if (!profileData || typeof profileData !== 'object') return { ok: false };
     const p = getProfileFilePath();
@@ -593,11 +639,42 @@ function getLicenseFilePath() {
   return path.join(app.getPath('userData'), 'gaajini-license.json');
 }
 
+let cachedActivated = false;
+
 function signLifelongLicense(code, rawId) {
   return crypto
-    .createHmac('sha256', LICENSE_HMAC_SECRET)
+    .createHmac('sha256', getRootSecretBuffer())
     .update(`${code}|${rawId}|LIFELONG`)
     .digest('hex');
+}
+
+function writeLifelongLicense(code, rawId, method = 'sheet') {
+  const payloadObj = {
+    code,
+    rawHash: crypto.createHash('sha256').update(rawId).digest('hex'),
+    activatedAt: new Date().toISOString(),
+    method
+  };
+  const key = crypto
+    .createHash('sha256')
+    .update(Buffer.concat([getRootSecretBuffer(), Buffer.from(`:${rawId}`)]))
+    .digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(payloadObj), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const stored = {
+    v: 2,
+    code,
+    activatedAt: payloadObj.activatedAt,
+    iv: iv.toString('hex'),
+    tag: tag.toString('hex'),
+    enc: encrypted.toString('hex'),
+    sig: signLifelongLicense(code, rawId)
+  };
+  fs.writeFileSync(getLicenseFilePath(), JSON.stringify(stored, null, 2), 'utf-8');
+  cachedActivated = true;
+  return payloadObj.activatedAt;
 }
 
 function readValidLocalLicense() {
@@ -609,20 +686,42 @@ function readValidLocalLicense() {
       const expectedSig = signLifelongLicense(code, rawId);
       if (
         data &&
+        data.v === 2 &&
         data.code === code &&
         typeof data.sig === 'string' &&
         data.sig.length === expectedSig.length &&
-        crypto.timingSafeEqual(Buffer.from(data.sig), Buffer.from(expectedSig))
+        crypto.timingSafeEqual(Buffer.from(data.sig), Buffer.from(expectedSig)) &&
+        typeof data.iv === 'string' &&
+        typeof data.tag === 'string' &&
+        typeof data.enc === 'string'
       ) {
-        return {
-          activated: true,
-          code,
-          activatedAt: data.activatedAt || null
-        };
+        const key = crypto
+          .createHash('sha256')
+          .update(Buffer.concat([getRootSecretBuffer(), Buffer.from(`:${rawId}`)]))
+          .digest();
+        const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(data.iv, 'hex'));
+        decipher.setAuthTag(Buffer.from(data.tag, 'hex'));
+        const dec = JSON.parse(
+          Buffer.concat([decipher.update(Buffer.from(data.enc, 'hex')), decipher.final()]).toString('utf8')
+        );
+        if (dec && dec.code === code) {
+          cachedActivated = true;
+          return {
+            activated: true,
+            code,
+            activatedAt: dec.activatedAt || data.activatedAt || null
+          };
+        }
       }
     }
   } catch (_) { }
+  cachedActivated = false;
   return { activated: false, code };
+}
+
+function isLicenseActivated() {
+  if (cachedActivated) return true;
+  return readValidLocalLicense().activated;
 }
 
 function fetchHttpsText(targetUrl, redirectsLeft = 5) {
@@ -769,17 +868,12 @@ async function checkSheetAndActivate() {
   }
 
   try {
-    const payload = {
-      code,
-      activatedAt: new Date().toISOString(),
-      sig: signLifelongLicense(code, rawId)
-    };
-    fs.writeFileSync(getLicenseFilePath(), JSON.stringify(payload, null, 2), 'utf-8');
+    const activatedAt = writeLifelongLicense(code, rawId, 'sheet');
     return {
       ok: true,
       activated: true,
       code,
-      activatedAt: payload.activatedAt,
+      activatedAt,
       justActivated: true
     };
   } catch (err) {
@@ -794,6 +888,23 @@ async function checkSheetAndActivate() {
 
 ipcMain.handle('get-license-status', () => readValidLocalLicense());
 ipcMain.handle('verify-license', () => checkSheetAndActivate());
+ipcMain.handle('verify-owner-passkey', (_event, passkey) => {
+  const { code, rawId } = getMachineIdentity();
+  try {
+    const candidate = crypto
+      .createHash('sha256')
+      .update(`gaajini-owner-pass:${String(passkey || '').trim()}:AdarshBandaru`)
+      .digest('hex');
+    if (
+      candidate.length === OWNER_PASS_DIGEST.length &&
+      crypto.timingSafeEqual(Buffer.from(candidate), Buffer.from(OWNER_PASS_DIGEST))
+    ) {
+      const activatedAt = writeLifelongLicense(code, rawId, 'owner-passkey');
+      return { ok: true, activated: true, code, activatedAt, justActivated: true };
+    }
+  } catch (_) { }
+  return { ok: false, activated: false, code, message: 'Invalid admin passkey.' };
+});
 
 function getLocalBuildMeta() {
   const rootDir = path.join(__dirname, '../..');
@@ -1423,6 +1534,9 @@ ipcMain.on('ai-stream-start', async (event, req) => {
   };
 
   try {
+    if (!isLicenseActivated()) {
+      throw new Error('Device verification required before using Gaajini AI.');
+    }
     if (provider !== 'ollama' && !apiKey) {
       throw new Error('Please set your AI API Key in Settings (⚙️), or switch provider to Local Ollama.');
     }

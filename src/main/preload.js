@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('gaajini', {
   resizeWindowBounds: (bounds) => ipcRenderer.send('resize-window-bounds', bounds),
   minimizeWindow: () => ipcRenderer.invoke('minimize-window'),
   closeWindow: () => ipcRenderer.invoke('close-window'),
+  copyText: (text) => ipcRenderer.invoke('clipboard-write', text),
   
   // Audio loopback (Interviewer voice capture)
   listAudioDevices: () => ipcRenderer.invoke('list-audio-devices'),
@@ -39,6 +40,7 @@ contextBridge.exposeInMainWorld('gaajini', {
   // Device Verification & Lifelong License Gate
   getLicenseStatus: () => ipcRenderer.invoke('get-license-status'),
   verifyLicense: () => ipcRenderer.invoke('verify-license'),
+  verifyOwnerPasskey: (passkey) => ipcRenderer.invoke('verify-owner-passkey', passkey),
 
   // Web Portal & Persistent Profile Storage
   openWebPortal: () => ipcRenderer.invoke('open-web-portal'),
